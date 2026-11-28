@@ -1,4 +1,4 @@
-.PHONY: up down images strata-image mtp-image glm-image inkling-image
+.PHONY: up down images strata-image hy4-image mtp-image glm-image inkling-image
 
 CONTAINERS := qwen38-27b-vllm flash-next glm deepseek hy4 embed mimo omni muse inkling
 
@@ -22,8 +22,12 @@ MTP_COMMIT ?= cd959bae99ff4bed22bef2604f45241c09bbb8c8
 MTP_BASE ?= b12110
 # Stock master at the Inkling 2 Mini merge (29b52d39, PR 32694); inkling2 + its mtmd vision.
 INKLING_COMMIT ?= 29b52d398b294509746ec0a3f28948a3107c0213
+# Mainline after PR #32960 (hy_v4_flash DSA iSWA) + PR #33063 (HIP indexed FA), pre-#28898 (.scale).
+HY4_COMMIT ?= 2a335259caa98ff30013907efdf1beba484db119
 # The llama.patches label records each patch's sha256 prefix, so `docker inspect` shows what an image carries.
 patch_sha = $(shell cd $(1) && for p in $$(ls *.patch | head -n $(or $(2),99)); do printf '%s=%s,' "$${p%%-*}" "$$(sha256sum $$p | cut -c1-12)"; done)
+hy4-image:
+	docker build -f upstream/patched.Dockerfile --build-arg LLAMA_COMMIT=$(HY4_COMMIT) --build-arg LLAMA_VERSION=2a335259 --build-arg PATCHES=inkling/patches --build-arg NPATCH=0 --build-arg PATCH_SHA=none -t llama-hy4:2a335259 .
 mtp-image:
 	docker build -f upstream/patched.Dockerfile --build-arg LLAMA_COMMIT=$(MTP_COMMIT) --build-arg LLAMA_VERSION=$(MTP_BASE) --build-arg PATCHES=mtp4/patches --build-arg NPATCH=1 --build-arg PATCH_SHA=$(call patch_sha,mtp4/patches,1) -t llama-mtp4:$(MTP_BASE)-port .
 

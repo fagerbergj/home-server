@@ -1,27 +1,23 @@
 #!/usr/bin/env bash
 # Tencent Hy4-flash launcher for llama-swap: AngelSlim Q4_K_M GGUF across all four cards,
-# overflow experts in host RAM, 63.5 GB Engram n-gram table paged from NVMe (mmap + lazy rows,
-# same pattern as run-deepseek.sh). llama.cpp at Hy4 PR #32517 (llama-hy4:f8d4cc41; re-tag to the
-# stock server-rocm release once the PR merges).
+# 63.4 GB Engram n-gram table paged from RAM/NVMe (mmap + lazy rows, same pattern as run-deepseek.sh).
+# Mainline llama.cpp commit 2a335259 (includes merged PR #32960 DSA iSWA cache + PR #33063 HIP Flash
+# Attention with indexed bias; pinned before PR #28898 which requires f8_e4m3 .scale tensors absent in
+# the Nov 20 AngelSlim GGUF). Re-tag once AngelSlim re-exports with .scale or rdna-boosts rebases.
 # Sampling per the model card: temperature 0.9, top_p 1.0, top_k disabled (top_k 0).
-# No spec drafter in v1: the converter drops model.dfly_layers. (they're not in the GGUF) and the PR
-# has no spec engine for them; it does export a draft block as extra layers — try --spec-type draft-mtp
-# once layer semantics are confirmed.
+# Measured 2026-11-28 (4x R9700): 24.0-24.3 tok/s single-stream, 66.0 tok/s 4-way agg, 618-676 tok/s
+# prefill, 28.0-30.9 GB/card VRAM. (LLAMA_SPLIT_MODE_TENSOR not yet implemented for hy_v4_flash.)
 set -euo pipefail
 
 NAME="${NAME:-hy4}"
 PORT="${PORT:-9991}"
-IMAGE="${IMAGE:-llama-hy4:f8d4cc41}"
+IMAGE="${IMAGE:-llama-hy4:2a335259}"
 HF="${HF:-/mnt/cache/huggingface}"
 CTX="${CTX:-524288}"
 PARALLEL="${PARALLEL:-4}"
-THREADS="${THREADS:-24}"
+THREADS="${THREADS:-16}"
 UB="${UB:-1024}"
 KV="${KV:-q8_0}"
-FITT="${FITT:-4096,3072,3072,3072}"   # auto-fit margins, dev0 keeps slack for the ViT/mmproj context
-# Even per-card model split: measured +2-3% decode vs auto-fit's layer-boundary placement
-# (21.7/21.0/19.2 -> 22.2/21.7/19.8 tok/s). Note: with tensor_split set, -fit aborts and
-# the server falls back to no pipeline parallelism — that combination is the measured one.
 TENSOR_SPLIT="${TENSOR_SPLIT:-1,1,1,1}"
 # SPEC=ngram-cache (or ngram-simple/ngram-map-k) enables weight-free n-gram speculative
 # decoding: no drafter GGUF needed. Measured 2025-11: ~23% acceptance on synthetic text,
@@ -55,12 +51,13 @@ trap 'docker logs "$NAME" > /tmp/hy4-last.log 2>&1; docker rm -f "$NAME" >/dev/n
 
 # no exec/--rm: the EXIT trap must fire on crash so /tmp/hy4-last.log gets the container's logs
 docker run --init --name "$NAME" --no-healthcheck \
-  --device /dev/kfd --device /dev/dri --group-add video --group-add 991 --ipc=host --shm-size 8g \
-  -e HF_HUB_OFFLINE=1 -e GPU_MAX_HW_QUEUES=1 \
+  --device /dev/kfd --device /dev/dri --group-add video --group-add 991 \
+  --ipc=host --shm-size 8g --ulimit memlock=-1:-1 \
+  -e HF_HUB_OFFLINE=1 \
   -v "$HF":/root/.cache/huggingface:ro -p "127.0.0.1:${PORT}:${PORT}" \
   "$IMAGE" \
   -m "$M" --load-mode mmap --lazy-mode on --no-host \
   --jinja --reasoning-format deepseek --temp 0.9 --top-p 1.0 --top-k 0 \
-  -fa on -fit on -fitt "$FITT" "${ARGS[@]}" \
+  -fa on -ngl 999 --split-mode layer "${ARGS[@]}" \
   --cache-type-k "$KV" --cache-type-v "$KV" --metrics --host 0.0.0.0 \
   -c "$CTX" --parallel "$PARALLEL" -t "$THREADS" -ub "$UB" -b 2048 --port "$PORT"
