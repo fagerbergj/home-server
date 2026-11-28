@@ -26,6 +26,12 @@
             "cacheRead": 0.02
           }
         },
+        "hy4-flash": {
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "images": false
+        },
         "qwen3-omni-30b": {
           "contextWindow": 32768,
           "maxTokens": 4096,
@@ -74,6 +80,11 @@
     },
     "capacity": {},
     "contracts": {},
-    "home": {}
+    "home": {},
+    "eval": {
+      "settings": {
+        "maxConcurrency": 2
+      }
+    }
   }
 }
