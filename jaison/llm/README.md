@@ -25,13 +25,13 @@ One `llm-swap` container (llama-swap) owns all four R9700s. It does not run any 
 | `qwen3-embed` | `ghcr.io/ggml-org/llama.cpp:server-b11371` | CPU (`-t 24`) | Persistent (`ttl: 0`), preloaded at startup, `-c 16384 --parallel 4 -ub 4096 -b 4096` |
 | `qwen3.8-flash-next` | `strata-server:0.2.19` | all four | Resident default (`ttl: 0`), preloaded at startup; Strata split-4 + DFlash2 + GPU vision, 416k INT8 KV (262k ctx, 8 lanes) |
 | `qwen3.8-27b` | `stilldeadcode/vllm-radiance:0.9.3` | all four, TP=4 | On-demand fallback (`ttl: 3600`); offline-merged super-adapter FP8 + DFlash2, 1.18M bf16 KV (4.5× @ 262k), 131 tok/s |
-| `hy4-flash` | `llama-hy4:2a335259` | all four + host RAM | On-demand (`ttl: 3600`); mainline `#32960` DSA iSWA + `#33063` HIP indexed FA, AngelSlim Q4_K_M, 524k `q8_0` KV, text-only (`NO_MM=1`) |
+| `hy4-flash` | `llama-hy4:2a335259-p3` | all four + host RAM | On-demand (`ttl: 3600`); mainline `2a335259` + `#33187`/`#25940`/`#33194`, AngelSlim Q4_K_M + GPU vision, 524k `q8_0` KV |
 
 Runtime details:
 
 - `qwen3.8-flash-next` — Strata v0.2.19 with the tracked `strata-split-4-amd-dflash2` wrapper, `--ulimit memlock=-1:-1` (locks 29.5 GB word/PLE tables in RAM), 416k INT8 KV pool + 16 GiB RAM conversation park cache, ~28 s cold boot. (`run-flashnext-rdna.sh` is an alternative on `llama-cpp-rdna-boosts` with 524k unified `q8_0` KV across 8 × 262k slots, 3,405 tok/s prefill, 83.1 tok/s decode without drafter, strict greedy purity.)
 - `qwen3.8-27b` — `harness-hub/Qwen3.8-27B-super-adapter` offline-merged into Qwen block-FP8 (`merge-lora-fp8.py`, max FP8 rel err 0.0021) + DFlash2 int4 draft, 262k context, 6 sequences, 1.18M bf16 KV (4.50× @ 262k), **131.1 tok/s** single-stream decode (up from 73 tok/s with runtime LoRA). ~2.5 min warm boot.
-- `hy4-flash` — Tencent Hy4-flash 220B/A11B via mainline `llama.cpp` `2a335259` (`llama-hy4:2a335259`, merged PR `#32960` DSA iSWA + `#33063` HIP indexed FA), AngelSlim Q4_K_M with Engram paged from RAM/NVMe, 524k `q8_0` KV across 4 slots, **24.0–24.3 tok/s** single-stream, **66.0 tok/s** 4-way aggregate, **618–676 tok/s** prefill, 10 s warm boot (`NO_MM=1`).
+- `hy4-flash` — Tencent Hy4-flash 220B/A11B via mainline `llama.cpp` `2a335259` + `hy4/patches/` (`#33187` short-row soft_max/sum_rows, `#25940` RDNA4 Q6_K/MMQ, `#33194` GPU vision), AngelSlim Q4_K_M + `mmproj-bf16` with Engram paged from RAM/NVMe, 524k `q8_0` KV across 4 slots, **24.3 / 21.8 / 17.8 tok/s** @ 0k/8k/32k (+22% @ 32k), 61.1 tok/s 4-way agg, 10 s warm boot.
 
 Groups: `embed` is persistent (never evicted); `flash-next` is the resident default; `27b` and `hy4` are exclusive on-demand groups that drain/evict the resident model on use.
 

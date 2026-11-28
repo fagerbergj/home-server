@@ -27,7 +27,7 @@ HY4_COMMIT ?= 2a335259caa98ff30013907efdf1beba484db119
 # The llama.patches label records each patch's sha256 prefix, so `docker inspect` shows what an image carries.
 patch_sha = $(shell cd $(1) && for p in $$(ls *.patch | head -n $(or $(2),99)); do printf '%s=%s,' "$${p%%-*}" "$$(sha256sum $$p | cut -c1-12)"; done)
 hy4-image:
-	docker build -f upstream/patched.Dockerfile --build-arg LLAMA_COMMIT=$(HY4_COMMIT) --build-arg LLAMA_VERSION=2a335259 --build-arg PATCHES=inkling/patches --build-arg NPATCH=0 --build-arg PATCH_SHA=none -t llama-hy4:2a335259 .
+	docker build -f upstream/patched.Dockerfile --build-arg LLAMA_COMMIT=$(HY4_COMMIT) --build-arg LLAMA_VERSION=2a335259 --build-arg PATCHES=hy4/patches --build-arg NPATCH=99 --build-arg PATCH_SHA=$(call patch_sha,hy4/patches) -t llama-hy4:2a335259-p3 .
 mtp-image:
 	docker build -f upstream/patched.Dockerfile --build-arg LLAMA_COMMIT=$(MTP_COMMIT) --build-arg LLAMA_VERSION=$(MTP_BASE) --build-arg PATCHES=mtp4/patches --build-arg NPATCH=1 --build-arg PATCH_SHA=$(call patch_sha,mtp4/patches,1) -t llama-mtp4:$(MTP_BASE)-port .
 

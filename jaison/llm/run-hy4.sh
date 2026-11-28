@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# Tencent Hy4-flash launcher for llama-swap: AngelSlim Q4_K_M GGUF across all four cards,
+# Tencent Hy4-flash launcher for llama-swap: AngelSlim Q4_K_M GGUF + mmproj-bf16 across all four cards,
 # 63.4 GB Engram n-gram table paged from RAM/NVMe (mmap + lazy rows, same pattern as run-deepseek.sh).
-# Mainline llama.cpp commit 2a335259 (includes merged PR #32960 DSA iSWA cache + PR #33063 HIP Flash
-# Attention with indexed bias; pinned before PR #28898 which requires f8_e4m3 .scale tensors absent in
-# the Nov 20 AngelSlim GGUF). Re-tag once AngelSlim re-exports with .scale or rdna-boosts rebases.
+# Mainline llama.cpp 2a335259 (PR #32960 DSA iSWA + PR #33063 HIP indexed FA; pre-#28898 .scale) plus
+# hy4/patches/: #33187 (short-row soft_max/sum_rows), #25940 (RDNA4 Q6_K/MMQ), #33194 (hy_v4_flash vision).
 # Sampling per the model card: temperature 0.9, top_p 1.0, top_k disabled (top_k 0).
-# Measured 2026-11-28 (4x R9700): 24.0-24.3 tok/s single-stream, 66.0 tok/s 4-way agg, 618-676 tok/s
-# prefill, 28.0-30.9 GB/card VRAM. (LLAMA_SPLIT_MODE_TENSOR not yet implemented for hy_v4_flash.)
+# Measured 2026-11-28 (4x R9700 + mmproj): 24.3 / 21.8 / 17.8 tok/s decode @ 0k/8k/32k (+22% @ 32k),
+# 632 tok/s prefill @ 8k, 61.1 tok/s 4-way agg, 28.1-31.7 GB/card VRAM, GPU vision verified.
 set -euo pipefail
 
 NAME="${NAME:-hy4}"
 PORT="${PORT:-9991}"
-IMAGE="${IMAGE:-llama-hy4:2a335259}"
+IMAGE="${IMAGE:-llama-hy4:2a335259-p3}"
 HF="${HF:-/mnt/cache/huggingface}"
 CTX="${CTX:-524288}"
 PARALLEL="${PARALLEL:-4}"
@@ -31,8 +30,7 @@ S="${S%/}"
 M_HOST=("$S"/*-00001-of-*)
 M="/root/.cache/huggingface${M_HOST[0]#"$HF"}"
 
-# NO_MM=1 runs text-only: this PR build does not recognize AngelSlim's mmproj
-# projector type (hy_v4_flash), so vision serving is broken until that is resolved.
+# Vision enabled by default (fixed by hy4/patches/03-33194.patch); set NO_MM=1 for text-only.
 ARGS=()
 if [ "${NO_MM:-0}" != "1" ]; then
   MM_HOST=("$S"/mmproj-*)

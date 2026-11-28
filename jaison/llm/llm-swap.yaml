@@ -95,11 +95,9 @@ models:
     cmd: ${llm_dir}/run-jaison.sh
     cmdStop: docker stop -t 120 qwen38-27b-vllm   # hard kills of a TP vLLM wedge the GPU (MES/sdma reset); let it drain
 
-  # Tencent Hy4-flash 220B/A11B, llama.cpp Hy4 PR #32517 build. AngelSlim Q4_K_M, 63.5 GB Engram table
-  # paged from NVMe on demand (mmap + lazy). Text-only until the projector-type mismatch is fixed
-  # upstream (AngelSlim's mmproj says hy_v4_flash; this build registers hy_v4_vl) — NO_MM=1 below.
-  # No spec drafter in the GGUF (DFly2 layers dropped by the converter). Sampling per model card:
-  # temp 0.9, top_p 1.0, top_k off. See run-hy4.sh.
+  # Tencent Hy4-flash 220B/A11B, mainline llama.cpp 2a335259 + hy4/patches (#33187, #25940, #33194).
+  # AngelSlim Q4_K_M + mmproj-bf16 (GPU vision enabled), 63.4 GB Engram table paged from RAM/NVMe.
+  # Sampling per model card: temp 0.9, top_p 1.0, top_k off. See run-hy4.sh.
   "hy4-flash":
     concurrencyLimit: 1000
     proxy: "http://127.0.0.1:9991"
@@ -108,6 +106,5 @@ models:
     env:
       - "PORT=9991"
       - "NAME=hy4"
-      - "NO_MM=1"
     cmd: ${llm_dir}/run-hy4.sh
     cmdStop: docker stop -t 60 hy4   # drain like deepseek: RCCL multi-GPU + abrupt stop
