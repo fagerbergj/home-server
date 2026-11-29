@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Tencent Hy4-flash 220B/A11B launcher for llama-swap via Strata (strata-hy4 0.1.67 rx9070 HIP + DFly2 + GPU Vision).
+# 4x Radeon AI PRO R9700 (gfx1201) expert-parallel (p2p=3/3, bounce=0): 100% of SQ-128 experts (105.76 GB) +
+# trunk (7.45 GB) + FP16 KV in VRAM (~28-31 GB/card), 67.6 GB Engram on NVMe behind a 32 GiB RAM LRU cache.
+# Measured 2026-11-29 (SQ-128, DFly2, 131k FP16 KV): 66.3 tok/s @ 0k, 65.7 tok/s @ 8k (2,063 tok/s prefill),
+# 71.2 tok/s @ 32k (1,964 tok/s prefill), 101 tok/s tool calling, GPU vision 0.76s, 31s cold boot.
+# Note: strata-hy4 serves one request at a time (unlike Qwen3.8-Flash-Next's 8-lane batching).
+set -euo pipefail
+
+NAME="${NAME:-hy4}"
+PORT="${PORT:-9991}"
+IMAGE="${IMAGE:-strata-server:0.2.19}"
+STRATA_DIR="${STRATA_DIR:-/mnt/cache/strata}"
+MAX_CTX="${MAX_CTX:-262144}"
+ENGRAM_CACHE_MIB="${ENGRAM_CACHE_MIB:-32768}"
+GPUS="${GPUS:-0,1,2,3}"
+PACK="${PACK:-Hy4-Flash-SQ-128.strata}"
+ENGRAM="${ENGRAM:-Hy4-Flash-Engram-Q8.strata}"
+VISION="${VISION:-Hy4-Flash-Vision.strata}"
+
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+trap 'docker logs "$NAME" > /tmp/hy4-strata-last.log 2>&1 || true; docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT INT TERM
+
+# --ulimit memlock=-1:-1 lets strata-hy4 pin host bounce/embed buffers cleanly.
+docker run --init --name "$NAME" --no-healthcheck \
+  --device /dev/kfd --device /dev/dri \
+  --group-add video --group-add 991 \
+  --ipc=host --shm-size 8g \
+  --ulimit memlock=-1:-1 \
+  -v "$STRATA_DIR":/strata:ro \
+  -p "127.0.0.1:${PORT}:${PORT}" \
+  -e PYTHONPATH=/strata/repo/terminal \
+  -e STRATA_ALLOWED_HOSTS="localhost,127.0.0.1,jaison,llm-swap,192.168.50.202,100.64.0.1" \
+  "$IMAGE" bash -c "
+cat > /tmp/strata-hy4.json <<EOF
+{
+  \"arch\": \"hy4flash\",
+  \"model\": \"hy4-flash\",
+  \"backend\": \"hip\",
+  \"exe\": \"/strata/hy4-engine/strata-hy4\",
+  \"tokenizer\": \"/strata/hy4-tok\",
+  \"cwd\": \"/strata/hy4-engine\",
+  \"log\": \"/tmp/strata-hy4-engine.log\",
+  \"drafting\": \"dfly2\",
+  \"env\": {
+    \"LD_LIBRARY_PATH\": \"/strata/hy4-engine\"
+  },
+  \"args\": [
+    \"--native\", \"/strata/hy4-models/${PACK}\",
+    \"--engram\", \"/strata/hy4-models/${ENGRAM}\",
+    \"--vision\", \"/strata/hy4-models/${VISION}\",
+    \"--max-context\", \"${MAX_CTX}\",
+    \"--engram-cache-mib\", \"${ENGRAM_CACHE_MIB}\",
+    \"--gpus\", \"${GPUS}\"
+  ]
+}
+EOF
+exec python3 /strata/repo/terminal/serve/server.py \
+  --engine strata --config /tmp/strata-hy4.json \
+  --host 0.0.0.0 --port ${PORT}
+"

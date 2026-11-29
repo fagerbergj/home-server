@@ -29,7 +29,7 @@ groups:
     swap: true
     exclusive: true
     members: ["qwen3.8-27b"]
-  # Whole box + host RAM, 63.5 GB Engram table paged from NVMe. Drains/unloads the resident model.
+  # Whole box (Strata strata-hy4 0.1.67 4-GPU expert-parallel, SQ-128 in VRAM, Engram-Q8 on NVMe + 32 GiB RAM LRU). Drains/unloads the resident model.
   "hy4":
     swap: true
     exclusive: true
@@ -95,9 +95,10 @@ models:
     cmd: ${llm_dir}/run-jaison.sh
     cmdStop: docker stop -t 120 qwen38-27b-vllm   # hard kills of a TP vLLM wedge the GPU (MES/sdma reset); let it drain
 
-  # Tencent Hy4-flash 220B/A11B, mainline llama.cpp 2a335259 + hy4/patches (#33187, #25940, #33194).
-  # AngelSlim Q4_K_M + mmproj-bf16 (GPU vision enabled), 63.4 GB Engram table paged from RAM/NVMe.
-  # Sampling per model card: temp 0.9, top_p 1.0, top_k off. See run-hy4.sh.
+  # Tencent Hy4-flash 220B/A11B via Strata (strata-hy4 0.1.67 rx9070 HIP + DFly2 + GPU vision).
+  # SQ-128 100% in 128 GB VRAM (4-GPU expert-parallel, p2p=3/3), 262k FP16 KV, 32 GiB RAM Engram LRU.
+  # 66-71 tok/s decode @ 0k-32k, ~2,000 tok/s prefill, 31s cold boot. Single-stream (1 req at a time).
+  # See run-hy4-strata.sh (run-hy4.sh kept as llama.cpp fallback).
   "hy4-flash":
     concurrencyLimit: 1000
     proxy: "http://127.0.0.1:9991"
@@ -106,5 +107,5 @@ models:
     env:
       - "PORT=9991"
       - "NAME=hy4"
-    cmd: ${llm_dir}/run-hy4.sh
-    cmdStop: docker stop -t 60 hy4   # drain like deepseek: RCCL multi-GPU + abrupt stop
+    cmd: ${llm_dir}/run-hy4-strata.sh
+    cmdStop: docker stop -t 60 hy4
