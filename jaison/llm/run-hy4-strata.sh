@@ -13,6 +13,8 @@ IMAGE="${IMAGE:-strata-server:0.2.19}"
 STRATA_DIR="${STRATA_DIR:-/mnt/cache/strata}"
 MAX_CTX="${MAX_CTX:-262144}"
 ENGRAM_CACHE_MIB="${ENGRAM_CACHE_MIB:-32768}"
+CONV_CACHE_GIB="${CONV_CACHE_GIB:-12}"
+CONV_CACHE_MIN_TOK="${CONV_CACHE_MIN_TOK:-256}"
 GPUS="${GPUS:-0,1,2,3}"
 PACK="${PACK:-Hy4-Flash-SQ-128.strata}"
 ENGRAM="${ENGRAM:-Hy4-Flash-Engram-Q8.strata}"
@@ -22,11 +24,13 @@ docker rm -f "$NAME" >/dev/null 2>&1 || true
 trap 'docker logs "$NAME" > /tmp/hy4-strata-last.log 2>&1 || true; docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT INT TERM
 
 # --ulimit memlock=-1:-1 lets strata-hy4 pin host bounce/embed buffers cleanly.
+# Private 16 GiB tmpfs backs /convcache in RAM so parked conversations restore in ms and free on stop.
 docker run --init --name "$NAME" --no-healthcheck \
   --device /dev/kfd --device /dev/dri \
   --group-add video --group-add 991 \
   --ipc=host --shm-size 8g \
   --ulimit memlock=-1:-1 \
+  --mount type=tmpfs,destination=/convcache,tmpfs-size=16G \
   -v "$STRATA_DIR":/strata:ro \
   -p "127.0.0.1:${PORT}:${PORT}" \
   -e PYTHONPATH=/strata/repo/terminal \
@@ -51,6 +55,10 @@ cat > /tmp/strata-hy4.json <<EOF
     \"--vision\", \"/strata/hy4-models/${VISION}\",
     \"--max-context\", \"${MAX_CTX}\",
     \"--engram-cache-mib\", \"${ENGRAM_CACHE_MIB}\",
+    \"--session-reuse\", \"1\",
+    \"--conversation-cache-dir\", \"/convcache\",
+    \"--conversation-cache-gib\", \"${CONV_CACHE_GIB}\",
+    \"--conversation-cache-min-tokens\", \"${CONV_CACHE_MIN_TOK}\",
     \"--gpus\", \"${GPUS}\"
   ]
 }
