@@ -1,0 +1,136 @@
+diff --git a/engine/src/hy4flash/run/hy4_convcache.h b/engine/src/hy4flash/run/hy4_convcache.h
+index 6826dd6..de4fa5b 100644
+--- a/engine/src/hy4flash/run/hy4_convcache.h
++++ b/engine/src/hy4flash/run/hy4_convcache.h
+@@ -136,6 +136,7 @@ public:
+ 
+     struct Pick {
+         int ent = -1, start = 0, set = -1;
++        std::string path;
+     };
+ 
+     Pick best(const std::vector<int32_t>& ids) const {
+@@ -150,6 +151,7 @@ public:
+                     p.ent = (int)i;
+                     p.start = s;
+                     p.set = k;
++                    p.path = e.path;
+                 }
+             }
+         }
+@@ -162,7 +164,7 @@ public:
+         return i;
+     }
+ 
+-    bool park(Runner& r, const std::vector<int32_t>& tok, int fwd) {
++    bool park(Runner& r, const std::vector<int32_t>& tok, int fwd, const std::string& protect_path = "") {
+         if (!on || fwd < min_tokens || (int)tok.size() < fwd) return false;
+         const double t0 = now_s();
+         HCK(hipDeviceSynchronize());
+@@ -222,7 +224,10 @@ public:
+         e.used = now_wall();
+         for (size_t i = 0; i < ents_.size();) {
+             const CcEntry& o = ents_[i];
+-            if (o.path == e.path || (o.h.ntok <= fwd && common(o.toks.data(), o.h.ntok, e.toks) == o.h.ntok)) {
++            const bool superseded = o.path != protect_path && o.h.ntok <= fwd &&
++                                    fwd - o.h.ntok <= rewind_limit() &&
++                                    common(o.toks.data(), o.h.ntok, e.toks) == o.h.ntok;
++            if (o.path == e.path || superseded) {
+                 if (o.path != e.path) std::filesystem::remove(o.path, ec);
+                 ents_.erase(ents_.begin() + (long)i);
+             } else {
+@@ -230,15 +235,35 @@ public:
+             }
+         }
+         ents_.push_back(std::move(e));
+-        evict();
++        evict(protect_path);
+         fprintf(stderr, "[convcache] parked %d tokens (%s, %.2f GB, ring sets at %d%s) in %.0f ms\n", fwd, name, ents_.back().bytes / 1e9, h.ring_pos[0],
+                 h.nring == 2 ? (" and " + std::to_string(h.ring_pos[1])).c_str() : "", (now_s() - t0) * 1000.0);
+         return true;
+     }
+ 
+-    bool restore(Runner& r, const Pick& p, std::string& err) {
+-        const CcEntry& e = ents_[(size_t)p.ent];
++    bool restore(Runner& r, const Pick& p, const std::vector<int32_t>& ids, std::string& err) {
++        size_t idx = (size_t)-1;
++        if (p.ent >= 0 && (size_t)p.ent < ents_.size() && ents_[(size_t)p.ent].path == p.path) {
++            idx = (size_t)p.ent;
++        } else {
++            for (size_t i = 0; i < ents_.size(); ++i)
++                if (ents_[i].path == p.path) {
++                    idx = i;
++                    break;
++                }
++        }
++        if (idx == (size_t)-1) {
++            err = std::string("parked entry vanished: ") + p.path;
++            return false;
++        }
++        const CcEntry& e = ents_[idx];
+         const int s = p.start;
++        if (p.set < 0 || p.set >= e.h.nring || s <= 0 || s > e.h.ntok ||
++            e.h.ring_pos[p.set] < s || e.h.ring_pos[p.set] - s > rewind_limit() ||
++            common(e.toks.data(), e.h.ntok, ids) < s) {
++            err = std::string("refused mismatched restore for ") + e.path;
++            return false;
++        }
+         const double t0 = now_s();
+         if (!r.kv_ensure(s + 16)) {
+             err = "context too small for the parked sequence";
+@@ -272,7 +297,7 @@ public:
+             err = std::string("reading ") + e.path + " failed";
+             return false;
+         }
+-        touch((size_t)p.ent);
++        touch(idx);
+         ck_pos = -1;
+         fprintf(stderr, "[convcache] restored %d of %d parked tokens (ring set at %d) in %.0f ms\n", s, h.ntok, h.ring_pos[p.set], (now_s() - t0) * 1000.0);
+         return true;
+@@ -315,12 +340,15 @@ private:
+         std::error_code ec;
+         std::filesystem::last_write_time(ents_[i].path, std::filesystem::file_time_type::clock::now(), ec);
+     }
+-    void evict() {
++    void evict(const std::string& protect_path = "") {
+         std::error_code ec;
+         while (total() > budget && !ents_.empty()) {
+-            size_t lo = 0;
+-            for (size_t i = 1; i < ents_.size(); ++i)
+-                if (ents_[i].used < ents_[lo].used) lo = i;
++            size_t lo = ents_.size();
++            for (size_t i = 0; i < ents_.size(); ++i) {
++                if (!protect_path.empty() && ents_[i].path == protect_path) continue;
++                if (lo == ents_.size() || ents_[i].used < ents_[lo].used) lo = i;
++            }
++            if (lo == ents_.size()) break;
+             fprintf(stderr, "[convcache] dropped %s (%d tokens): over %.1f GiB\n", ents_[lo].path.c_str(), ents_[lo].h.ntok, budget / 1073741824.0);
+             std::filesystem::remove(ents_[lo].path, ec);
+             ents_.erase(ents_.begin() + (long)lo);
+diff --git a/engine/src/hy4flash/run/hy4_serve.hip.h b/engine/src/hy4flash/run/hy4_serve.hip.h
+index 36f84bd..ea4bc36 100644
+--- a/engine/src/hy4flash/run/hy4_serve.hip.h
++++ b/engine/src/hy4flash/run/hy4_serve.hip.h
+@@ -471,14 +471,19 @@ inline int hy4_serve_main(const ServeOpts& o) {
+             pk = cc.best(q.ids);
+             if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
+         }
+-        const bool same_conv = start > 0 && (cc.ck_pos > 0 ? start >= cc.ck_pos - 64 : fwd - start <= 512);
++        const bool same_conv = start > 0 && (cc.ck_pos > 0 ? start >= cc.ck_pos - 8 : fwd - start <= 512);
+         if (cc.on && dirty && fwd >= cc.min_tokens && (pk.ent >= 0 || !same_conv)) {
+-            cc.park(r, tok, fwd);
++            const std::string protect = pk.path;
++            cc.park(r, tok, fwd, protect);
+             dirty = false;
++            if (pk.ent >= 0) {
++                pk = cc.best(q.ids);
++                if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
++            }
+         }
+         if (pk.ent >= 0) {
+             std::string cerr;
+-            if (cc.restore(r, pk, cerr)) {
++            if (cc.restore(r, pk, q.ids, cerr)) {
+                 start = pk.start;
+                 from_ck = false;
+                 dirty = false;
