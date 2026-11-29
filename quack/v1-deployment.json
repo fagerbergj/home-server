@@ -2,7 +2,7 @@
   "providers": {
     "local": {
       "baseUrl": "http://llm-swap:11436/v1",
-      "capacity": 6,
+      "capacity": 2,
       "models": {
         "qwen3.8-flash-next": {
           "contextWindow": 262144,
@@ -30,7 +30,12 @@
           "contextWindow": 262144,
           "maxTokens": 32768,
           "reasoning": true,
-          "images": false
+          "images": true,
+          "price": {
+            "input": 0.15,
+            "output": 0.6,
+            "cacheRead": 0.015
+          }
         },
         "qwen3-omni-30b": {
           "contextWindow": 32768,
@@ -56,7 +61,7 @@
       }
     }
   },
-  "defaultModel": "local/qwen3.8-flash-next",
+  "defaultModel": "local/hy4-flash",
   "extensions": {
     "github": {
       "settings": {

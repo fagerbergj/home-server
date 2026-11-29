@@ -6,7 +6,7 @@ timeouts:
 logLevel: info
 hooks:
   on_startup:
-    preload: ["qwen3-embed", "qwen3.8-flash-next"]
+    preload: ["qwen3-embed", "hy4-flash"]
 
 macros:
   hf: /mnt/cache/huggingface
@@ -19,9 +19,9 @@ groups:
     exclusive: false
     persistent: true
     members: ["qwen3-embed"]
-  # Resident default (Strata strata-split-4-amd + DFlash2 + Vision, 199.6 tok/s decode, 416k INT8 KV).
+  # On-demand fallback (Strata strata-split-4-amd + DFlash2 + Vision, 199.6 tok/s decode, 416k INT8 KV).
   "flash-next":
-    swap: false
+    swap: true
     exclusive: true
     members: ["qwen3.8-flash-next"]
   # On-demand fallback (vLLM FP8 TP4 + DFlash2 + rank-96 super-adapter LoRA).
@@ -29,9 +29,9 @@ groups:
     swap: true
     exclusive: true
     members: ["qwen3.8-27b"]
-  # Whole box (Strata strata-hy4 0.1.67 4-GPU expert-parallel, SQ-128 in VRAM, Engram-Q8 on NVMe + 32 GiB RAM LRU). Drains/unloads the resident model.
+  # Resident default (Strata strata-hy4 0.1.67 4-GPU expert-parallel, SQ-128 in VRAM, Engram-Q8 on NVMe + 32 GiB RAM LRU, GPU Vision).
   "hy4":
-    swap: true
+    swap: false
     exclusive: true
     members: ["hy4-flash"]
 
@@ -61,7 +61,7 @@ models:
     concurrencyLimit: 1000   # backpressure is the engine's (Strata queues past its 8 lanes); the router must not 429 quack's judge fan-out
     proxy: "http://127.0.0.1:9994"
     checkEndpoint: /health
-    ttl: 0
+    ttl: 3600
     env:
       - "PORT=9994"
       - "NAME=flash-next"
@@ -103,7 +103,7 @@ models:
     concurrencyLimit: 1000
     proxy: "http://127.0.0.1:9991"
     checkEndpoint: /health
-    ttl: 3600
+    ttl: 0
     env:
       - "PORT=9991"
       - "NAME=hy4"
