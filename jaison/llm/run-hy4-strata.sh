@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Tencent Hy4-flash 220B/A11B launcher for llama-swap via Strata (strata-hy4 0.1.67 rx9070 HIP + DFly2 + GPU Vision).
 # 4x Radeon AI PRO R9700 (gfx1201) expert-parallel (p2p=3/3, bounce=0): 100% of SQ-128 experts (105.76 GB) +
-# trunk (7.45 GB) + FP16 KV in VRAM (~28-31 GB/card), 67.6 GB Engram on NVMe behind a 32 GiB RAM LRU cache.
-# Measured 2026-11-29 (SQ-128, DFly2, 131k FP16 KV): 66.3 tok/s @ 0k, 65.7 tok/s @ 8k (2,063 tok/s prefill),
-# 71.2 tok/s @ 32k (1,964 tok/s prefill), 101 tok/s tool calling, GPU vision 0.76s, 31s cold boot.
-# Note: strata-hy4 serves one request at a time (unlike Qwen3.8-Flash-Next's 8-lane batching).
+# trunk (7.45 GB) + Slot-0 FP16 KV in VRAM (~28-31 GB/card), 67.6 GB Engram on NVMe behind a 32 GiB RAM LRU cache.
+# Patched with multi-slot continuous batching (--batch 4, hy4/patches/05-strata-hy4-batch.patch):
+# Slot 0 stays 100% in VRAM for solo DFly2 K=7 (~70-95 tok/s); Slots 1..3 keep 30 SWA rings in VRAM (265 MB)
+# and 12 sparse KV + IndexPool layers in mapped pinned host RAM (15.2 GiB) for 4x 262k = 1.05M live KV tokens.
 set -euo pipefail
 
 NAME="${NAME:-hy4}"
@@ -12,6 +12,7 @@ PORT="${PORT:-9991}"
 IMAGE="${IMAGE:-strata-server:0.2.19}"
 STRATA_DIR="${STRATA_DIR:-/mnt/cache/strata}"
 MAX_CTX="${MAX_CTX:-262144}"
+BATCH_SLOTS="${BATCH_SLOTS:-4}"
 ENGRAM_CACHE_MIB="${ENGRAM_CACHE_MIB:-32768}"
 # 32 GiB tmpfs holds ~15x 89k-token (~2 GB) conversations; min 2048 tokens stops one-shot
 # judge calls from churning long sessions. Patched strata-hy4 (hy4/patches/04-strata-convcache-fix.patch)
@@ -57,6 +58,7 @@ cat > /tmp/strata-hy4.json <<EOF
     \"--engram\", \"/strata/hy4-models/${ENGRAM}\",
     \"--vision\", \"/strata/hy4-models/${VISION}\",
     \"--max-context\", \"${MAX_CTX}\",
+    \"--batch\", \"${BATCH_SLOTS}\",
     \"--engram-cache-mib\", \"${ENGRAM_CACHE_MIB}\",
     \"--session-reuse\", \"1\",
     \"--conversation-cache-dir\", \"/convcache\",

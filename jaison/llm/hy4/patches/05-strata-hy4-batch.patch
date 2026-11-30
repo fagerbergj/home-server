@@ -1,0 +1,1418 @@
+diff --git a/engine/src/hy4flash/run/hy4_convcache.h b/engine/src/hy4flash/run/hy4_convcache.h
+index de4fa5b..b65fe29 100644
+--- a/engine/src/hy4flash/run/hy4_convcache.h
++++ b/engine/src/hy4flash/run/hy4_convcache.h
+@@ -56,7 +56,7 @@ public:
+     std::string dir;
+     uint64_t budget = 0;
+     int min_tokens = 1024;
+-    int ck_pos = -1;  // prompt-end ring copy of the resident sequence
++    int ck_pos = -1;  // prompt-end ring copy of slot 0 (kept in sync with ck_pos_[0])
+ 
+     static constexpr size_t ROW_B = (size_t)576 * 2, IVG_B = (size_t)256 * 2, POOL_B = (size_t)128 * 2;
+ 
+@@ -65,10 +65,23 @@ public:
+     ConvCache& operator=(const ConvCache&) = delete;
+     ~ConvCache() {
+         if (stg_) { (void)hipHostFree(stg_); stg_ = nullptr; }
+-        if (ckbuf_) { (void)hipHostFree(ckbuf_); ckbuf_ = nullptr; }
++        for (uint8_t* p : ckbufs_) {
++            if (p) (void)hipHostFree(p);
++        }
++        ckbufs_.clear();
++    }
++
++    int get_ck_pos(int slot = 0) const {
++        if (slot < 0 || slot >= (int)ck_pos_.size()) return -1;
++        return ck_pos_[slot];
++    }
++    void set_ck_pos(int slot, int pos) {
++        if (slot < 0 || slot >= (int)ck_pos_.size()) return;
++        ck_pos_[slot] = pos;
++        if (slot == 0) ck_pos = pos;
+     }
+ 
+-    bool init(Runner& r, const std::string& d, double gib, int min_tok, const std::string& model_path) {
++    bool init(Runner& r, const std::string& d, double gib, int min_tok, const std::string& model_path, int n_slots = 1) {
+         dir = d;
+         budget = (uint64_t)(gib * 1073741824.0);
+         min_tokens = std::max(64, min_tok);
+@@ -94,12 +107,18 @@ public:
+                 swa_mask_ |= 1ull << l;
+                 ++nswa_;
+             }
++        n_slots = std::max(1, n_slots);
+         HCK(hipHostMalloc((void**)&stg_, STG, hipHostMallocDefault));
+-        HCK(hipHostMalloc((void**)&ckbuf_, ring_set_bytes(), hipHostMallocDefault));
++        ckbufs_.assign((size_t)n_slots, nullptr);
++        ck_pos_.assign((size_t)n_slots, -1);
++        for (int s = 0; s < n_slots; ++s) {
++            HCK(hipHostMalloc((void**)&ckbufs_[s], ring_set_bytes(), hipHostMallocDefault));
++        }
++        ck_pos = -1;
+         scan();
+         on = true;
+-        fprintf(stderr, "[convcache] %s: %zu parked conversation(s), %.2f of %.1f GiB, ring %d, rewind up to %d tokens, parks sequences of %d+ tokens\n", dir.c_str(), ents_.size(),
+-                total() / 1073741824.0, budget / 1073741824.0, ring_, rewind_limit(), min_tokens);
++        fprintf(stderr, "[convcache] %s: %zu parked conversation(s), %.2f of %.1f GiB, ring %d, rewind up to %d tokens, parks sequences of %d+ tokens, slots %d\n", dir.c_str(), ents_.size(),
++                total() / 1073741824.0, budget / 1073741824.0, ring_, rewind_limit(), min_tokens, n_slots);
+         return true;
+     }
+ 
+@@ -112,24 +131,27 @@ public:
+         return s;
+     }
+ 
+-    void checkpoint(Runner& r, int pos) {
+-        if (!on) return;
++    void checkpoint(Runner& r, int pos, int slot = 0) {
++        if (!on || slot < 0 || slot >= (int)ckbufs_.size()) return;
+         HCK(hipStreamSynchronize(r.st));
++        uint8_t* cb = ckbufs_[slot];
+         size_t off = 0;
+         for (int l = 0; l < nl_; ++l)
+             if (swa(l)) {
+-                HCK(hipMemcpy(ckbuf_ + off, r.kcache[l], ring_b(), hipMemcpyDefault));
++                HCK(hipMemcpy(cb + off, r.kcache[l], ring_b(), hipMemcpyDefault));
+                 off += ring_b();
+             }
+-        ck_pos = pos;
++        set_ck_pos(slot, pos);
+     }
+ 
+-    void restore_checkpoint(Runner& r) {
++    void restore_checkpoint(Runner& r, int slot = 0) {
++        if (!on || slot < 0 || slot >= (int)ckbufs_.size()) return;
+         HCK(hipStreamSynchronize(r.st));
++        uint8_t* cb = ckbufs_[slot];
+         size_t off = 0;
+         for (int l = 0; l < nl_; ++l)
+             if (swa(l)) {
+-                HCK(hipMemcpy(r.kcache[l], ckbuf_ + off, ring_b(), hipMemcpyDefault));
++                HCK(hipMemcpy(r.kcache[l], cb + off, ring_b(), hipMemcpyDefault));
+                 off += ring_b();
+             }
+     }
+@@ -164,8 +186,10 @@ public:
+         return i;
+     }
+ 
+-    bool park(Runner& r, const std::vector<int32_t>& tok, int fwd, const std::string& protect_path = "") {
++    bool park(Runner& r, const std::vector<int32_t>& tok, int fwd, const std::string& protect_path = "", int slot = 0) {
+         if (!on || fwd < min_tokens || (int)tok.size() < fwd) return false;
++        const int slot_ck = get_ck_pos(slot);
++        uint8_t* cb = (slot >= 0 && slot < (int)ckbufs_.size()) ? ckbufs_[slot] : nullptr;
+         const double t0 = now_s();
+         HCK(hipDeviceSynchronize());
+         CcEntry e;
+@@ -183,9 +207,9 @@ public:
+         h.nring = 1;
+         h.ring_pos[0] = fwd;
+         h.ring_pos[1] = -1;
+-        if (ck_pos > 0 && ck_pos < fwd && fwd - ck_pos > 0) {
++        if (cb && slot_ck > 0 && slot_ck < fwd && fwd - slot_ck > 0) {
+             h.nring = 2;
+-            h.ring_pos[1] = ck_pos;
++            h.ring_pos[1] = slot_ck;
+         }
+         e.toks.assign(tok.begin(), tok.begin() + fwd);
+         uint64_t key = 1469598103934665603ull;
+@@ -202,7 +226,7 @@ public:
+         bool ok = wr(fd, &h, sizeof h) && wr(fd, e.toks.data(), (size_t)fwd * 4);
+         for (int l = 0; ok && l < nl_; ++l)
+             if (swa(l)) ok = d2f(fd, r.kcache[l], ring_b());
+-        if (ok && h.nring == 2) ok = wr(fd, ckbuf_, ring_set_bytes());
++        if (ok && h.nring == 2) ok = wr(fd, cb, ring_set_bytes());
+         for (int l = 0; ok && l < nl_; ++l) {
+             if (swa(l)) continue;
+             ok = d2f(fd, r.kcache[l], (size_t)fwd * ROW_B) && d2f(fd, r.ivg[l], (size_t)fwd * IVG_B) && d2f(fd, r.pooled[l], (size_t)(fwd / 4 + 1) * POOL_B);
+@@ -241,7 +265,7 @@ public:
+         return true;
+     }
+ 
+-    bool restore(Runner& r, const Pick& p, const std::vector<int32_t>& ids, std::string& err) {
++    bool restore(Runner& r, const Pick& p, const std::vector<int32_t>& ids, std::string& err, int slot = 0) {
+         size_t idx = (size_t)-1;
+         if (p.ent >= 0 && (size_t)p.ent < ents_.size() && ents_[(size_t)p.ent].path == p.path) {
+             idx = (size_t)p.ent;
+@@ -298,7 +322,7 @@ public:
+             return false;
+         }
+         touch(idx);
+-        ck_pos = -1;
++        set_ck_pos(slot, -1);
+         fprintf(stderr, "[convcache] restored %d of %d parked tokens (ring set at %d) in %.0f ms\n", s, h.ntok, h.ring_pos[p.set], (now_s() - t0) * 1000.0);
+         return true;
+     }
+@@ -308,7 +332,8 @@ public:
+ private:
+     static constexpr size_t STG = (size_t)64 << 20;
+     uint8_t* stg_ = nullptr;
+-    uint8_t* ckbuf_ = nullptr;
++    std::vector<uint8_t*> ckbufs_;
++    std::vector<int> ck_pos_;
+     std::vector<CcEntry> ents_;
+     std::string model_;
+     uint64_t model_bytes_ = 0, swa_mask_ = 0;
+diff --git a/engine/src/hy4flash/run/hy4_graph.hip.h b/engine/src/hy4flash/run/hy4_graph.hip.h
+index bccfcaa..1543300 100644
+--- a/engine/src/hy4flash/run/hy4_graph.hip.h
++++ b/engine/src/hy4flash/run/hy4_graph.hip.h
+@@ -173,6 +173,137 @@ public:
+     int kv_dev_limit = 0;
+     bool kv_is_host = false;
+     bool kv_q8 = false;
++    // Multi-slot continuous batching (--batch N): Slot 0 wraps the primary VRAM KV/IndexPool allocated by init();
++    // Slots 1..N-1 keep 30 SWA rings in VRAM (88.5 MB/slot) and 12 sparse KV + IndexPool layers in mapped pinned host RAM.
++    struct KvSlot {
++        std::vector<__half*> kcache;
++        std::vector<__half*> ivg;
++        std::vector<__half*> pooled;
++        std::vector<void*> owned_dev;
++        std::vector<void*> owned_host;
++        int kv_alloc_pos = 0;
++        int slots_sparse = 0;
++        bool kv_is_host = false;
++    };
++    std::vector<KvSlot> kv_slots;
++    int cur_slot = 0;
++    int num_kv_slots() const { return kv_slots.empty() ? 1 : (int)kv_slots.size(); }
++    void free_extra_kv_slots() {
++        for (size_t s = 1; s < kv_slots.size(); ++s) {
++            for (void* p : kv_slots[s].owned_dev) if (p) (void)hipFree(p);
++            for (void* p : kv_slots[s].owned_host) if (p) (void)hipHostFree(p);
++            kv_slots[s].owned_dev.clear();
++            kv_slots[s].owned_host.clear();
++        }
++        kv_slots.clear();
++        cur_slot = 0;
++    }
++    void sync_cur_slot() {
++        if (kv_slots.empty() || cur_slot < 0 || cur_slot >= (int)kv_slots.size()) return;
++        KvSlot& ks = kv_slots[cur_slot];
++        ks.kcache = kcache;
++        ks.ivg = ivg;
++        ks.pooled = pooled;
++        ks.kv_alloc_pos = kv_alloc_pos;
++        ks.slots_sparse = slots_sparse;
++        ks.kv_is_host = kv_is_host;
++    }
++    void bind_slot(int s) {
++        if (kv_slots.empty() || s < 0 || s >= (int)kv_slots.size() || s == cur_slot) return;
++        sync_cur_slot();
++        const KvSlot& ks = kv_slots[s];
++        kcache = ks.kcache;
++        ivg = ks.ivg;
++        pooled = ks.pooled;
++        kv_alloc_pos = ks.kv_alloc_pos;
++        slots_sparse = ks.slots_sparse;
++        kv_is_host = ks.kv_is_host;
++        cur_slot = s;
++        ++kv_gen;
++    }
++    int init_batch_slots(int n_slots) {
++        n_slots = std::max(1, std::min(n_slots, 8));
++        if (n_slots <= 1) return 1;
++        free_extra_kv_slots();
++        kv_slots.resize(1);
++        cur_slot = 0;
++        sync_cur_slot();
++        const int sp_slots = ((max_ctx + 8 + 15) / 16) * 16;
++        const size_t swa_by = mla_cache_bytes(ring, kv_q8);
++        const size_t sp_by = mla_cache_bytes(sp_slots, kv_q8);
++        const size_t ivg_by = (size_t)(max_ctx + 8) * 256 * 2;
++        const size_t pool_by = (size_t)(max_ctx / 4 + 8) * 128 * 2;
++        size_t extra_vram = 0, extra_host = 0;
++        for (int s = 1; s < n_slots; ++s) {
++            KvSlot ks;
++            ks.kcache.assign(c.n_layers, nullptr);
++            ks.ivg.assign(c.n_layers, nullptr);
++            ks.pooled.assign(c.n_layers, nullptr);
++            ks.kv_alloc_pos = max_ctx;
++            ks.slots_sparse = sp_slots;
++            ks.kv_is_host = true;
++            bool ok = true;
++            auto alloc_mapped = [&](size_t bytes) -> void* {
++                void *hp = nullptr, *dp = nullptr;
++                if (hipHostMalloc(&hp, bytes, hipHostMallocMapped) != hipSuccess || !hp) {
++                    (void)hipGetLastError();
++                    return nullptr;
++                }
++                std::memset(hp, 0, bytes);
++                if (hipHostGetDevicePointer(&dp, hp, 0) != hipSuccess || !dp) {
++                    (void)hipGetLastError();
++                    (void)hipHostFree(hp);
++                    return nullptr;
++                }
++                ks.owned_host.push_back(hp);
++                extra_host += bytes;
++                return dp;
++            };
++            // Keep SWA rings in VRAM when >= 1.5 GiB headroom remains (for vision + scratch), else mapped host RAM
++            size_t fr = 0, tot = 0;
++            HCK(hipMemGetInfo(&fr, &tot));
++            int n_swa = 0;
++            for (int il = 0; il < c.n_layers; ++il) if (c.is_swa[il]) ++n_swa;
++            const bool swa_in_vram = fr > (size_t)n_swa * swa_by + (1536ull << 20);
++            for (int il = 0; il < c.n_layers && ok; ++il) {
++                if (c.is_swa[il]) {
++                    if (swa_in_vram) {
++                        void* dp = nullptr;
++                        if (hipMalloc(&dp, swa_by) == hipSuccess && dp) {
++                            HCK(hipMemset(dp, 0, swa_by));
++                            ks.kcache[il] = (__half*)dp;
++                            ks.owned_dev.push_back(dp);
++                            extra_vram += swa_by;
++                        } else {
++                            (void)hipGetLastError();
++                            ks.kcache[il] = (__half*)alloc_mapped(swa_by);
++                        }
++                    } else {
++                        ks.kcache[il] = (__half*)alloc_mapped(swa_by);
++                    }
++                    if (!ks.kcache[il]) ok = false;
++                } else {
++                    ks.kcache[il] = (__half*)alloc_mapped(sp_by);
++                    ks.ivg[il] = (__half*)alloc_mapped(ivg_by);
++                    ks.pooled[il] = (__half*)alloc_mapped(pool_by);
++                    if (!ks.kcache[il] || !ks.ivg[il] || !ks.pooled[il]) ok = false;
++                }
++            }
++            if (!ok) {
++                for (void* p : ks.owned_dev) if (p) (void)hipFree(p);
++                for (void* p : ks.owned_host) if (p) (void)hipHostFree(p);
++                fprintf(stderr, "[batch] slot %d allocation failed; continuing with %zu batch slot(s)\n", s, kv_slots.size());
++                break;
++            }
++            kv_slots.push_back(std::move(ks));
++        }
++        size_t fr2 = 0, tot2 = 0;
++        HCK(hipMemGetInfo(&fr2, &tot2));
++        fprintf(stderr, "[batch] %zu live KV slots x %d ctx = %lld tokens (slot 0 primary; extra %zu slots: %.2f GiB VRAM SWA + %.2f GiB pinned host sparse, GPU0 free %.2f GiB)\n",
++                kv_slots.size(), max_ctx, (long long)kv_slots.size() * max_ctx, kv_slots.size() - 1,
++                extra_vram / 1073741824.0, extra_host / 1073741824.0, fr2 / 1073741824.0);
++        return (int)kv_slots.size();
++    }
+     int mla_ws_gen = 0;
+     uint64_t kv_gen = 0;
+     void ensure_logits(int rows) {
+@@ -1226,12 +1357,14 @@ public:
+     ~Runner() {
+         cg_clear();
+         destroy_peer_runs();
++        free_extra_kv_slots();
+         if (h_experts) { (void)hipHostFree(h_experts); h_experts = nullptr; }
+         if (h_hyb_pack) { (void)hipHostFree(h_hyb_pack); h_hyb_pack = nullptr; }
+     }
+ #else
+     ~Runner() {
+         destroy_peer_runs();
++        free_extra_kv_slots();
+         if (h_experts) { (void)hipHostFree(h_experts); h_experts = nullptr; }
+         if (h_hyb_pack) { (void)hipHostFree(h_hyb_pack); h_hyb_pack = nullptr; }
+     }
+@@ -3406,7 +3539,7 @@ public:
+ #ifdef STRATA_HY4_DISTRIBUTED
+         cg_remote_hyb = (remote_experts != nullptr && hyb);
+ #endif
+-        if (cuda_graph_on && !cg_remote_hyb && T <= 8 && !dump && !prof && !prof2 && !(!is_tree && vis && vis->needs_fix(p0, T)))
++        if (cuda_graph_on && cur_slot == 0 && !cg_remote_hyb && T <= 8 && !dump && !prof && !prof2 && !(!is_tree && vis && vis->needs_fix(p0, T)))
+             return forward_chunk_graph(tok_all, p0, T, err, tree);
+ #endif
+         HCK(hipMemcpyAsync(d_ids, is_tree ? tree->tok : (tok_all + p0), (size_t)T * 4, hipMemcpyHostToDevice, st));
+@@ -3465,6 +3598,186 @@ public:
+         p_eng = p_attn_swa = p_attn_sp = p_mlp0 = p_moe = 0;
+     }
+ 
++    // ---- Multi-slot continuous batching decode (1 <= B <= 8 independent sequences in one trunk + 4-GPU MoE pass) ----
++    bool engram_prep_batch(const int32_t* const* tok_all, const int* pos, int B, std::string& err) {
++        if (!engram_ready) return true;
++        double t0 = now_s();
++        if (ep_rest) {
++            if (ep_rest->fut.valid()) ep_rest->fut.wait();
++            ep_rest->pending = false;
++            ep_rest = nullptr;
++        }
++        for (int s = 0; s < 2; ++s) {
++            if (ep[s].fut.valid()) ep[s].fut.wait();
++            ep[s].pending = false;
++        }
++        EPrep* e = &ep[ep_next];
++        HCK(hipEventSynchronize(e->used));
++        ep_next ^= 1;
++        e->staged = false;
++        e->tree = TreeSpec{};
++        const size_t per = (size_t)B * 16;
++        std::vector<uint64_t> ids(4 * per);
++        for (int mo = 0; mo < 4; ++mo) {
++            uint8_t* vbase = e->valid + (size_t)mo * Tc * 16;
++            for (int b = 0; b < B; ++b) {
++                engram_hash(emeta, mo, tok_all[b], pos[b], pos[b] + 1, ids.data() + ((size_t)mo * B + b) * 16, vbase + (size_t)b * 16);
++            }
++        }
++        std::vector<uint8_t> tmp(4 * per * 100);
++        if (!eio.fetch_raw(ids.data(), ids.size(), tmp.data(), err)) return false;
++        for (int mo = 0; mo < 4; ++mo) {
++            std::memcpy(e->raw + (size_t)mo * Tc * 16 * 100, tmp.data() + (size_t)mo * per * 100, per * 100);
++            HCK(hipMemcpyAsync(d_eraw[mo], e->raw + (size_t)mo * Tc * 16 * 100, per * 100, hipMemcpyHostToDevice, st));
++            HCK(hipMemcpyAsync(d_evalid[mo], e->valid + (size_t)mo * Tc * 16, per, hipMemcpyHostToDevice, st));
++        }
++        HCK(hipEventRecord(e->used, st));
++        t_engram_cpu += now_s() - t0;
++        return true;
++    }
++
++    void attention_layer_batch(int il, const int* slots, const int* pos, int B) {
++        const std::string pa = L(il) + ".self_attn";
++        const int NH = heads(il);
++        const bool swa = c.is_swa[il];
++        const float* hfn = (const float*)tw(L(il) + ".hc_attn_layer.hc_pre.hc_fn");
++        const float* hsc = (const float*)tw(L(il) + ".hc_attn_layer.hc_pre.hc_scale");
++        const float* hbs = (const float*)tw(L(il) + ".hc_attn_layer.hc_pre.hc_base");
++        { PS _q(this, "hc_mix"); hc_pre(x, hfn, hsc, hbs, (const float*)tw(L(il) + ".input_layernorm.weight"), 8, B, cur_h, (float*)nullptr); }
++        const bool fused_attn = lm_ok_m(B) && il < (int)lm_attn.size() && lm_attn[il].d_jobs != nullptr;
++        const float* kv_a_out = fused_attn ? (F1 + 8192) : F1;
++        if (fused_attn) {
++            { PS _q(this, "lin attn_qkvg_multi"); linear_h_multi(st, lm_attn[il], cur_h, B); }
++            { PS _q(this, "q_a_rms"); hipLaunchKernelGGL(k_rms_rows, dim3(B), dim3(256), 0, st, F1, (const float*)tw(pa + ".q_a_layernorm.weight"), (float*)nullptr, qr_h, c.q_lora, c.rms_eps); }
++            lin(pa + ".q_b_proj.weight", qr_h, F2, B);  // [B][NH*256]
++        } else {
++            lin(pa + ".q_a_proj.weight", cur_h, F1, B);  // [B][1024]
++            { PS _q(this, "q_a_rms"); hipLaunchKernelGGL(k_rms_rows, dim3(B), dim3(256), 0, st, F1, (const float*)tw(pa + ".q_a_layernorm.weight"), (float*)nullptr, qr_h, c.q_lora, c.rms_eps); }
++            lin(pa + ".q_b_proj.weight", qr_h, F2, B);  // [B][NH*256]
++            lin(pa + ".kv_a_proj_with_mqa.weight", cur_h, F1, B);  // [B][576]
++            lin(pa + ".linear_gate.weight", cur_h, F3_dec, B);  // [B][NH*256] in non-aliasing F3_dec
++        }
++        const int kvfmt = ti(pa + ".kv_b_proj.weight").fmt;
++        const void* kvb_w = tw(pa + ".kv_b_proj.weight");
++        const float* kv_ln = (const float*)tw(pa + ".kv_a_layernorm.weight");
++        const float th = (float)theta(il);
++        // Consume kv_a_out (in F1) and q_b (in F2) for ALL B rows before touching score (aliases F1) or ctx_ws (aliases F2).
++        for (int b = 0; b < B; ++b) {
++            const KvSlot& ks = kv_slots[slots[b]];
++            const int cslots = swa ? ring : ks.slots_sparse;
++            mla_write_kv(st, kv_a_out + (size_t)b * 576, kv_ln, ks.kcache[il], cslots, 1, pos[b], swa ? ring : 0, th, c.rms_eps, TreePos{}, kv_q8);
++            mla_prep_q_dec(st, kvfmt, kvb_w, F2 + (size_t)b * NH * 256, qa_h + (size_t)b * NH * 576, 1, NH, pos[b], th, TreePos{});
++        }
++        bool use_list[8] = {};
++        if (!swa && index_on) {
++            const std::string p = L(il) + ".self_attn.compressed_indexer";
++            lin(p + ".token_key_projection.weight", cur_h, ik_f, B);
++            hipLaunchKernelGGL(k_rms_rows, dim3(B), dim3(128), 0, st, ik_f, (const float*)tw(p + ".token_key_norm.weight"), (float*)nullptr, ik_h, 128, c.rms_eps);
++            lin(p + ".key_value_projection.weight", ik_h, iv_f, B);
++            lin(p + ".key_gate_projection.weight", ik_h, ig_f, B);
++            bool any_list = false;
++            for (int b = 0; b < B; ++b) {
++                if (pos[b] + 1 > index_topk) {
++                    use_list[b] = true;
++                    any_list = true;
++                }
++            }
++            if (any_list) {
++                lin(p + ".query_projection.weight", qr_h, iq_f, B);
++                lin(p + ".head_weight_projection.weight", cur_h, hw_f, B);
++            }
++            const float* ape = (const float*)tw(p + ".intra_group_ape");
++            const float* knw = (const float*)tw(p + ".key_norm.weight");
++            const int n_top = index_topk / c.kpool - 1;
++            for (int b = 0; b < B; ++b) {
++                const KvSlot& ks = kv_slots[slots[b]];
++                hipLaunchKernelGGL(idx::k_idx_store, dim3(1), dim3(128), 0, st, iv_f + (size_t)b * 128, ig_f + (size_t)b * 128, ks.ivg[il], pos[b], (const int*)nullptr);
++                if ((pos[b] & 3) == 3) {
++                    hipLaunchKernelGGL(idx::k_idx_pool, dim3(1), dim3(128), 0, st, ks.ivg[il], ape, knw, ks.pooled[il], pos[b] / 4, th, c.rms_eps, (const int*)nullptr, 0);
++                }
++                if (use_list[b]) {
++                    hipLaunchKernelGGL(idx::k_idx_q_rope, dim3(1, 16), dim3(128), 0, st, iq_f + (size_t)b * 2048, iq_h + (size_t)b * 2048, pos[b], th, (const int*)nullptr);
++                    int G = std::max(1, (pos[b] + 1) / 4);
++                    int sg = (G + 63) / 64;
++                    hipLaunchKernelGGL(idx::k_idx_score, dim3(sg, 1), dim3(64), 0, st, iq_h + (size_t)b * 2048, hw_f + (size_t)b * 16, ks.pooled[il], score, pos[b], G, (int)ldS,
++                                       1.0f / sqrtf((float)(128 * 16)), (const int*)nullptr, (const int*)nullptr);
++                    hipLaunchKernelGGL(idx::k_idx_select, dim3(1), dim3(256), 0, st, score, (int)ldS, pos[b], n_top, index_topk, keys + (size_t)b * index_topk, nkeys + b, (const int*)nullptr);
++                }
++            }
++        }
++        const float* sinks = (const float*)tw(pa + ".learnable_sink_param");
++        for (int b = 0; b < B; ++b) {
++            const KvSlot& ks = kv_slots[slots[b]];
++            MlaAttnArgs a;
++            a.M = 1;
++            a.NH = NH;
++            a.p0 = pos[b];
++            a.mode = swa ? MLA_WINDOW : (use_list[b] ? MLA_LIST : MLA_CAUSAL);
++            a.window = c.window;
++            a.ring = swa ? ring : 0;
++            a.cache_slots = swa ? ring : ks.slots_sparse;
++            a.kv_q8 = kv_q8;
++            if (use_list[b]) {
++                a.keys = keys + (size_t)b * index_topk;
++                a.nkeys = nkeys + b;
++                a.kmax = index_topk;
++            }
++            ensure_mla_ws(mla_workspace_bytes(a));
++            mla_attend(st, qa_h + (size_t)b * NH * 576, ks.kcache[il], sinks, (__half*)ctx_ws + (size_t)b * NH * 512, a, mla_ws, mla_ws_bytes);
++        }
++        { PS _q(this, "mla_vup"); mla_vup_dec(st, kvfmt, kvb_w, (const __half*)ctx_ws, F3_dec, o_h, B, NH); }
++        lin(pa + ".o_proj.weight", o_h, F1, B);  // [B][3072]
++        { PS _q(this, "o_norm_post"); hipLaunchKernelGGL(k_add_rms_post, dim3(B), dim3(256), 0, st, F1, (const float*)nullptr, (const float*)tw(pa + ".post_proj_norm.weight"), x, post, c.rms_eps); }
++    }
++
++    bool forward_batch_decode(const int* slots, const int* pos, const int32_t* const* tok_all, int B, std::string& err) {
++        if (B <= 0 || B > 8) {
++            err = "batch size out of range";
++            return false;
++        }
++        sync_cur_slot();
++        for (int b = 0; b < B; ++b) {
++            const int s = slots[b];
++            if (s < 0 || s >= (int)kv_slots.size()) {
++                err = "invalid batch slot";
++                return false;
++            }
++            if (!kv_slots[s].kv_is_host && pos[b] + 16 > kv_slots[s].kv_alloc_pos) {
++                const int prev = cur_slot;
++                bind_slot(s);
++                if (!kv_ensure(pos[b] + 16)) {
++                    err = "batch slot exceeded context";
++                    return false;
++                }
++                sync_cur_slot();
++                bind_slot(prev);
++            }
++        }
++        if (vcache_nslots > 0) {
++            vcache_decay_step(B);
++            vcache_poll_commit();
++        }
++        int32_t h_b_ids[8] = {};
++        for (int b = 0; b < B; ++b) h_b_ids[b] = tok_all[b][pos[b]];
++        HCK(hipMemcpyAsync(d_ids, h_b_ids, (size_t)B * 4, hipMemcpyHostToDevice, st));
++        hipLaunchKernelGGL(k_embed_hc, dim3(B), dim3(256), 0, st, (const uint8_t*)tw("model.embed_tokens.weight"), d_ids, x, B);
++        if (engram_ready) {
++            if (!engram_prep_batch(tok_all, pos, B, err)) return false;
++        }
++        for (int il = 0; il < c.n_layers; ++il) {
++            int mo = -1;
++            for (int j = 0; j < 4; ++j)
++                if (emeta.layers[j] == il) mo = j;
++            if (mo >= 0 && engram_ready) {
++                { PS _q(this, "engram_layer"); engram_layer(mo, il, B); }
++            }
++            attention_layer_batch(il, slots, pos, B);
++            mlp_layer(il, B);
++        }
++        head(B, 0);
++        return true;
++    }
++
+     // logits of chunk positions [first, T) into d logits [(T-first)][V]; h_final dumped if dump
+     void head(int T, int first) {
+         int n = T - first;
+diff --git a/engine/src/hy4flash/run/hy4_main.hip.cpp b/engine/src/hy4flash/run/hy4_main.hip.cpp
+index d4ff3d8..6dc7b82 100644
+--- a/engine/src/hy4flash/run/hy4_main.hip.cpp
++++ b/engine/src/hy4flash/run/hy4_main.hip.cpp
+@@ -365,6 +365,7 @@ int main(int argc, char** argv) {
+     std::string cc_dir;
+     double cc_gib = 40.0;
+     int cc_min = 1024;
++    int batch_slots = 0;  // --batch / --slots / --parallel N (2..8 enables continuous batching)
+     int gpu = -1;
+     std::string gpus_csv = getenv("HY4_GPUS") ? getenv("HY4_GPUS") : "";
+     std::string layer_split = getenv("HY4_LAYER_SPLIT") ? getenv("HY4_LAYER_SPLIT") : "";
+@@ -450,6 +451,7 @@ int main(int argc, char** argv) {
+         else if (a == "--spec-exact") scfg.exact = atoi(nxt().c_str()) != 0;
+         else if (a == "--parity-m") parity_list = nxt();
+         else if (a == "--session-reuse") session_reuse = atoi(nxt().c_str()) != 0;
++        else if (a == "--batch" || a == "--slots" || a == "--parallel") batch_slots = atoi(nxt().c_str());
+         else if (a == "--conversation-cache-dir") cc_dir = nxt();
+         else if (a == "--conversation-cache-gib") cc_gib = atof(nxt().c_str());
+         else if (a == "--conversation-cache-min-tokens") cc_min = atoi(nxt().c_str());
+@@ -598,6 +600,7 @@ int main(int argc, char** argv) {
+         so.cc_dir = cc_dir;
+         so.cc_gib = cc_gib;
+         so.cc_min = cc_min;
++        so.batch_slots = batch_slots;
+         so.tail_skip = tail_skip_arg;
+         so.draft = draft;
+         so.dfly_override = dfly_override;
+diff --git a/engine/src/hy4flash/run/hy4_serve.hip.h b/engine/src/hy4flash/run/hy4_serve.hip.h
+index ea4bc36..3b992d2 100644
+--- a/engine/src/hy4flash/run/hy4_serve.hip.h
++++ b/engine/src/hy4flash/run/hy4_serve.hip.h
+@@ -50,6 +50,7 @@ struct ServeOpts {
+     std::string cc_dir;      // --conversation-cache-dir: SSD conversation cache (hy4_convcache.h); empty = off
+     double cc_gib = 40.0;    // --conversation-cache-gib
+     int cc_min = 1024;       // --conversation-cache-min-tokens
++    int batch_slots = 0;     // --batch N (2..8 enables multi-slot continuous batching)
+     int tail_skip = 0;  // opt-in only (0 = OFF by default)
+     std::string draft = "auto";  // auto = dfly2 when the file carries the drafter; off; dfly2 (error without it)
+     std::string dfly_override;   // optional flat DFLYOVR1 or DFOV0001 binary overriding model.dfly_layers.* in VRAM
+@@ -81,10 +82,11 @@ inline void proto(const char* fmt, ...) {
+     fflush(stdout);
+ }
+ 
+-// ---- stdin on its own thread: STOP is seen while a request runs -----------------------------------------------------------------------------------------------
++// ---- stdin on its own thread: STOP / BSTOP are seen while requests run ----------------------------------------------------------------------------------------
+ class LineInput {
+     struct State {
+         std::atomic<bool> stop{false};
++        std::atomic<bool> bstop[8] = {};
+         std::mutex mutex;
+         std::condition_variable ready;
+         std::deque<std::string> lines;
+@@ -94,6 +96,7 @@ class LineInput {
+ 
+ public:
+     std::atomic<bool>& stop = state_->stop;
++    std::atomic<bool>& bstop_slot(int s) { return state_->bstop[s]; }
+     void start() {
+         std::thread([state = state_] {
+             std::string line;
+@@ -103,6 +106,17 @@ public:
+                     state->stop.store(true);
+                     continue;
+                 }
++                if (line.compare(0, 6, "BSTOP ") == 0) {
++                    int s = atoi(line.c_str() + 6);
++                    if (s >= 0 && s < 8) {
++                        state->bstop[s].store(true);
++                        state->ready.notify_one();
++                    }
++                    continue;
++                }
++                if (line.compare(0, 7, "BYIELD ") == 0) {
++                    continue;  // accepted as safe no-op; server.py finishes the read normally
++                }
+                 const bool quit = line == "QUIT";
+                 std::lock_guard<std::mutex> lk(state->mutex);
+                 state->lines.push_back(std::move(line));
+@@ -123,11 +137,26 @@ public:
+         state_->lines.pop_front();
+         return true;
+     }
++    // non-blocking poll used while batch slots are actively decoding
++    bool try_next(std::string& out, bool& eof_out) {
++        std::lock_guard<std::mutex> lk(state_->mutex);
++        if (state_->lines.empty()) {
++            eof_out = state_->eof;
++            return false;
++        }
++        out = std::move(state_->lines.front());
++        state_->lines.pop_front();
++        eof_out = false;
++        return true;
++    }
+ };
+ 
+-// ---- parsing a GEN line ---------------------------------------------------------------------------------------------------------------------------------------
++// ---- parsing a GEN / BGEN line --------------------------------------------------------------------------------------------------------------------------------
+ struct GenReq {
++    bool is_batch = false;
++    int slot = -1;
+     int max_new = 0;
++    int pen_from = -1;
+     SampleOpts s;
+     std::vector<int32_t> ids;
+     bool prefill_only = false;
+@@ -135,7 +164,7 @@ struct GenReq {
+ };
+ 
+ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
+-    // "GEN <max_new> [k=v ...] <ids>"
++    // "GEN <max_new> [k=v ...] <ids>"  or  "BGEN <slot> <max_new> [k=v ...] <ids>"
+     std::vector<std::string> w;
+     size_t i = 0;
+     while (i < line.size()) {
+@@ -145,21 +174,40 @@ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
+         if (j > i) w.push_back(line.substr(i, j - i));
+         i = j;
+     }
+-    if (w.size() < 3 || w[0] != "GEN") {
++    if (w.empty() || (w[0] != "GEN" && w[0] != "BGEN")) {
++        err = "expected: GEN <max_new> [key=value ...] <ids> or BGEN <slot> <max_new> [key=value ...] <ids>";
++        return false;
++    }
++    size_t arg0 = 1;
++    if (w[0] == "BGEN") {
++        r.is_batch = true;
++        if (w.size() < 4) {
++            err = "BGEN: expected BGEN <slot> <max_new> [key=value ...] <ids>";
++            return false;
++        }
++        char* se = nullptr;
++        long sl = strtol(w[1].c_str(), &se, 10);
++        if (*se || sl < 0 || sl >= 8) {
++            err = "BGEN: bad slot";
++            return false;
++        }
++        r.slot = (int)sl;
++        arg0 = 2;
++    } else if (w.size() < 3) {
+         err = "expected: GEN <max_new> [key=value ...] [image=<path> ...] <ids>";
+         return false;
+     }
+     char* e = nullptr;
+-    long mn = strtol(w[1].c_str(), &e, 10);
++    long mn = strtol(w[arg0].c_str(), &e, 10);
+     if (*e || mn < 0) {
+-        err = "bad max_new";
++        err = r.is_batch ? "BGEN: bad max_new" : "bad max_new";
+         return false;
+     }
+     r.max_new = (int)mn;
+-    for (size_t k = 2; k + 1 < w.size(); ++k) {
++    for (size_t k = arg0 + 1; k + 1 < w.size(); ++k) {
+         size_t eq = w[k].find('=');
+         if (eq == std::string::npos) {
+-            err = "bad key " + w[k];
++            err = (r.is_batch ? "BGEN: bad key " : "bad key ") + w[k];
+             return false;
+         }
+         std::string key = w[k].substr(0, eq), val = w[k].substr(eq + 1);
+@@ -175,12 +223,15 @@ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
+         else if (key == "penalty_freq") r.s.freq = (float)d;
+         else if (key == "penalty_present") r.s.pres = (float)d;
+         else if (key == "penalty_last_n") r.s.last_n = (int)d;
++        else if (key == "pen_from") r.pen_from = std::max(0, (int)d);
+         else if (key == "seed") r.s.seed = (uint64_t)strtoull(val.c_str(), nullptr, 10);
+         else if (key == "prefill") r.prefill_only = d != 0;
+         else if (key == "image") r.images.push_back(pct_decode(val));  // HY4-VISION
+-        else if (key == "pcie_frac" || key == "spec_min_p" || key == "prefill_pipe") continue;  // tuning keys of the Strata engine: not ours
++        else if (key == "pcie_frac" || key == "spec_min_p" || key == "prefill_pipe" || key == "slot_read" || key == "ckpt" ||
++                 key == "pin" || key == "cvec" || key == "pipe" || key == "aux_cpus" || key == "hold" || key == "img_keys" ||
++                 key == "logprobs" || key == "allowed") continue;  // server / Strata tuning keys: safely ignored
+         else {
+-            err = "unsupported key " + key;
++            err = (r.is_batch ? "BGEN: unsupported key " : "unsupported key ") + key;
+             return false;
+         }
+     }
+@@ -190,7 +241,7 @@ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
+         char* ee = nullptr;
+         long v = strtol(ids.c_str() + p, &ee, 10);
+         if (ee == ids.c_str() + p) {
+-            err = "bad token id list";
++            err = r.is_batch ? "BGEN: bad token id list" : "bad token id list";
+             return false;
+         }
+         r.ids.push_back((int32_t)v);
+@@ -202,9 +253,10 @@ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
+ 
+ // ---- sampling on the host from the fp32 logits of the last position ----------------------------------------------------------------------------------------
+ // order: penalties on the logits, top-k candidates (<= 64), temperature softmax, min_p, top_p, draw
+-inline int sample_host(float* lg, int V, const SampleOpts& s, const std::vector<int32_t>& hist, std::mt19937_64& rng) {
++inline int sample_host(float* lg, int V, const SampleOpts& s, const std::vector<int32_t>& hist, std::mt19937_64& rng, int pen_from = -1) {
+     if (s.penalties() && s.last_n > 0) {
+         size_t from = hist.size() > (size_t)s.last_n ? hist.size() - (size_t)s.last_n : 0;
++        if (pen_from >= 0) from = std::max(from, std::min((size_t)pen_from, hist.size()));
+         std::unordered_map<int32_t, int> count;
+         for (size_t i = from; i < hist.size(); ++i) ++count[hist[i]];
+         for (auto& kv : count) {
+@@ -342,11 +394,24 @@ inline int hy4_serve_main(const ServeOpts& o) {
+ #ifdef STRATA_HY4_DISTRIBUTED
+     if (o.remote_experts) o.remote_experts->start(r.Tc);
+ #endif
++    const int eff_batch = o.batch_slots > 1 ? r.init_batch_slots(o.batch_slots) : 1;
+     const int V = r.c.vocab, EOS = r.c.eos, EOT = 120008;
+-    std::vector<int32_t> tok;
+-    tok.reserve((size_t)max_ctx + 16);  // a stable host buffer: the Engram prefetch thread reads it
+-    int fwd = 0;                        // positions whose KV is resident (tok[0, fwd) went through forward_chunk)
+-    std::vector<float> hl((size_t)V);
++    struct SlotState {
++        std::vector<int32_t> tok;
++        int fwd = 0;            // positions whose KV is resident (tok[0, fwd) went through forward_chunk / forward_batch_decode)
++        bool dirty = false;
++        bool has_images = false;
++        bool active = false;
++        int limit = 0;
++        int made = 0;
++        int pen_from = -1;
++        SampleOpts s;
++        std::mt19937_64 rng;
++        double t_decode = 0.0;
++    };
++    std::vector<SlotState> slots((size_t)eff_batch);
++    for (int s = 0; s < eff_batch; ++s) slots[s].tok.reserve((size_t)max_ctx + 16);  // stable host buffer for Engram prefetch
++    std::vector<float> hl_batch((size_t)eff_batch * V);
+     size_t f2 = 0, t2 = 0;
+     HCK(hipMemGetInfo(&f2, &t2));
+     std::string base = o.model;
+@@ -363,253 +428,466 @@ inline int hy4_serve_main(const ServeOpts& o) {
+         else fprintf(stderr, "[vision] disabled: %s\n", verr.c_str());
+     }
+     ConvCache cc;
+-    if (!o.cc_dir.empty() && !cc.init(r, o.cc_dir, o.cc_gib, o.cc_min, o.model)) fprintf(stderr, "[convcache] off: cannot use %s\n", o.cc_dir.c_str());
++    if (!o.cc_dir.empty() && !cc.init(r, o.cc_dir, o.cc_gib, o.cc_min, o.model, eff_batch)) fprintf(stderr, "[convcache] off: cannot use %s\n", o.cc_dir.c_str());
+     const bool reuse = o.session_reuse || cc.on;
+-    bool dirty = false;
+-    proto("INFO engine=hy4-serve-0 arch=hy4flash backend=hip model=%s layers=%d vocab=%d chunk=%d session_reuse=%d drafter=%s images=%d conversation_cache=%d", base.c_str(), r.c.n_layers, V, r.Tc,
+-          reuse ? 1 : 0, use_spec ? "dfly2" : "none", images_ok ? 1 : 0, cc.on ? cc.parked() : -1);
++    if (eff_batch > 1) {
++        proto("INFO engine=hy4-serve-0 arch=hy4flash backend=hip model=%s layers=%d vocab=%d chunk=%d session_reuse=%d drafter=%s images=%d conversation_cache=%d batch_slots=%d slot_cache=1",
++              base.c_str(), r.c.n_layers, V, r.Tc, reuse ? 1 : 0, use_spec ? "dfly2" : "none", images_ok ? 1 : 0, cc.on ? cc.parked() : -1, eff_batch);
++    } else {
++        proto("INFO engine=hy4-serve-0 arch=hy4flash backend=hip model=%s layers=%d vocab=%d chunk=%d session_reuse=%d drafter=%s images=%d conversation_cache=%d",
++              base.c_str(), r.c.n_layers, V, r.Tc, reuse ? 1 : 0, use_spec ? "dfly2" : "none", images_ok ? 1 : 0, cc.on ? cc.parked() : -1);
++    }
+     proto("READY %d stop", max_ctx);
+ 
++    auto any_active = [&]() -> bool {
++        for (int s = 0; s < eff_batch; ++s) if (slots[s].active) return true;
++        return false;
++    };
++    auto pick_solo_slot = [&](const std::vector<int32_t>& ids, bool has_images) -> int {
++        if (eff_batch <= 1) return 0;
++        int best_s = -1, best_n = -1;
++        if (!has_images && reuse) {
++            for (int s = 0; s < eff_batch; ++s) {
++                if (slots[s].active || slots[s].has_images || slots[s].fwd <= 0 || (int)slots[s].tok.size() < slots[s].fwd) continue;
++                int n = ConvCache::common(slots[s].tok.data(), slots[s].fwd, ids);
++                if (n > best_n) {
++                    best_n = n;
++                    best_s = s;
++                }
++            }
++        }
++        // Prefer an inactive slot with a meaningful prefix match (e.g. BSTOP -> solo handback); otherwise Slot 0 (VRAM)
++        if (best_s >= 0 && (best_n > 256 || best_n >= (int)ids.size() - 1)) return best_s;
++        if (!slots[0].active) return 0;
++        for (int s = 0; s < eff_batch; ++s) if (!slots[s].active) return s;
++        return -1;
++    };
++
+     LineInput in;
+     in.start();
+-    std::string line;
+-    while (in.next(line)) {
+-        if (line == "QUIT") break;
+-        if (line.empty()) continue;
+-        GenReq q;
+-        std::string perr;
+-        if (!parse_gen(line, q, perr)) {
+-            proto("ERR %s", perr.c_str());
+-            continue;
++    while (true) {
++        std::string line;
++        bool got_line = false;
++        if (any_active()) {
++            bool eof = false;
++            got_line = in.try_next(line, eof);
++            if (!got_line && eof) break;
++        } else {
++            if (!in.next(line)) break;
++            got_line = true;
+         }
+-        in.stop.store(false);
+-        // HY4-VISION (protocol 1.6b): image=<path> keys, one per image-pad token of the ids. Decode + resize the pictures (CPU), expand each pad to its run, tell serve with IMG lines.
+-        r.vis = nullptr;
+-        vctx.release();
+-        const bool has_images = !q.images.empty();
+-        const double t_req = now_s();
+-        std::vector<ImageRec> recs;
+-        if (has_images) {
+-            std::string ierr;
+-            if (!images_ok) {
+-                proto("ERR image: this engine was started without the Vision shard (--vision Hy4-Flash-Vision.strata)");
++
++        if (got_line) {
++            if (line == "QUIT") break;
++            if (line.empty()) continue;
++            GenReq q;
++            std::string perr;
++            if (!parse_gen(line, q, perr)) {
++                proto("ERR %s", perr.c_str());
+                 continue;
+             }
+-            bool bad = false;
+-            for (const std::string& f : q.images) {
+-                ImageRec rc;
+-                if (!prepare_picture(f, VitCfg().min_pixels, o.image_max_pixels, rc, ierr)) {
+-                    bad = true;
+-                    break;
++            if (q.is_batch && eff_batch <= 1) {
++                proto("ERR BGEN: batching is not enabled (start with --batch N)");
++                continue;
++            }
++            int s = q.is_batch ? q.slot : -1;
++            if (q.is_batch) {
++                if (s < 0 || s >= eff_batch || slots[s].active) {
++                    proto("ERR BGEN: slot %d busy or out of range", s);
++                    continue;
+                 }
+-                recs.push_back(std::move(rc));
+             }
+-            std::vector<int32_t> ex;
+-            if (bad || !expand_image_pads(q.ids, VitCfg().image_token, recs, ex, ierr)) {
+-                proto("ERR image: %s", ierr.c_str());
++            in.stop.store(false);
++            // HY4-VISION (protocol 1.6b): image=<path> keys, one per image-pad token of the ids.
++            r.vis = nullptr;
++            vctx.release();
++            const bool has_images = !q.images.empty();
++            const double t_req = now_s();
++            std::vector<ImageRec> recs;
++            if (has_images) {
++                std::string ierr;
++                if (!images_ok) {
++                    proto("ERR image: this engine was started without the Vision shard (--vision Hy4-Flash-Vision.strata)");
++                    continue;
++                }
++                bool bad = false;
++                for (const std::string& f : q.images) {
++                    ImageRec rc;
++                    if (!prepare_picture(f, VitCfg().min_pixels, o.image_max_pixels, rc, ierr)) {
++                        bad = true;
++                        break;
++                    }
++                    recs.push_back(std::move(rc));
++                }
++                std::vector<int32_t> ex;
++                if (bad || !expand_image_pads(q.ids, VitCfg().image_token, recs, ex, ierr)) {
++                    proto("ERR image: %s", ierr.c_str());
++                    continue;
++                }
++                q.ids.swap(ex);
++                for (size_t i = 0; i < recs.size(); ++i) proto("IMG %zu %d", i + 1, image_token_count(recs[i].h, recs[i].w));
++            } else if (std::find(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token) != q.ids.end()) {
++                proto("ERR image: 0 files for %d image placeholders", (int)std::count(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token));
+                 continue;
+             }
+-            q.ids.swap(ex);
+-            for (size_t i = 0; i < recs.size(); ++i) proto("IMG %zu %d", i + 1, image_token_count(recs[i].h, recs[i].w));
+-        } else if (std::find(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token) != q.ids.end()) {
+-            proto("ERR image: 0 files for %d image placeholders", (int)std::count(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token));
+-            continue;
+-        }
+-        const int T0 = (int)q.ids.size();
+-        if (T0 == 0) {
+-            proto("ERR empty prompt");
+-            continue;
+-        }
+-        if (T0 >= max_ctx) {
+-            proto("ERR prompt exceeds context (%d of %d)", T0, max_ctx);
+-            continue;
+-        }
+-        if (q.prefill_only) {
+-            proto("ERR prefill=1 is not supported");
+-            continue;
+-        }
+-        // HY4-VISION: encode the pictures now (loads the shard on first use); the runner hooks fill the prompt's image rows. No KV reuse across picture requests.
+-        if (has_images) {
+-            std::string ierr;
+-            venc.cancel = &in.stop;
+-            r.vcache_release_vram(1280ull << 20);  // reclaim ~1.25 GiB from tail vcache slabs for vision weights + encode scratch
+-            if (!venc.load(o.vision, ierr) || !vctx.setup(venc, r.st, q.ids, recs, r.Tc, ierr)) {
+-                venc.unload();
+-                if (in.stop.load()) {
+-                    proto("DONE 0 %d %.1f 0.0 cancel", T0, (now_s() - t_req) * 1000.0);
++            const int T0 = (int)q.ids.size();
++            if (T0 == 0) {
++                proto("ERR empty prompt");
++                continue;
++            }
++            if (T0 >= max_ctx) {
++                proto("ERR prompt exceeds context (%d of %d)", T0, max_ctx);
++                continue;
++            }
++            if (q.prefill_only) {
++                proto("ERR prefill=1 is not supported");
++                continue;
++            }
++            if (!q.is_batch) {
++                s = pick_solo_slot(q.ids, has_images);
++                if (s < 0) {
++                    proto("ERR no free slot");
+                     continue;
+                 }
+-                proto("ERR image: %s", ierr.c_str());
+-                continue;
+             }
+-            fprintf(stderr, "[vision] %zu picture(s), %d image rows, encoded in %.2f s%s\n", recs.size(), vctx.n_rows, vctx.t_encode, venc.cpu_mode ? " (CPU)" : "");
+-            // On <= 12 GB GPUs (or whenever free VRAM < 4 GiB, or CPU fallback), always unload Vision weights immediately after encoding
+-            // so hot MoE experts and elastic KV keep full VRAM headroom (#6528).
+-            size_t vf = 0, vt = 0;
+-            HCK(hipMemGetInfo(&vf, &vt));
+-            if (venc.cpu_mode || vt < ((size_t)15 << 30) || vf < ((size_t)4 << 30)) venc.unload();
+-            r.vis = &vctx;
+-        }
+-        // KV reuse: pure extension, resident rewind (live or prompt-end ring copy), or parked SSD sequence
+-        int start = 0;
+-        bool from_ck = false;
+-        if (!has_images && reuse && fwd > 0 && (int)tok.size() >= fwd) {
+-            const int n = ConvCache::common(tok.data(), fwd, q.ids);
+-            if (n == fwd && fwd < T0) start = fwd;
+-            else if (cc.on && n > 0) {
+-                const int s_live = cc.start_for(n, fwd, T0);
+-                const int s_ck = (cc.ck_pos > 0 && cc.ck_pos <= fwd) ? cc.start_for(n, cc.ck_pos, T0) : -1;
+-                if (s_live > 0 && s_live >= s_ck) start = s_live;
+-                else if (s_ck > 0) {
+-                    start = s_ck;
+-                    from_ck = true;
++            in.bstop_slot(s).store(false);
++            r.bind_slot(s);
++            SlotState& st_s = slots[s];
++
++            // HY4-VISION: encode the pictures now (loads the shard on first use); no KV reuse across picture requests.
++            if (has_images) {
++                std::string ierr;
++                venc.cancel = &in.stop;
++                r.vcache_release_vram(1280ull << 20);
++                if (!venc.load(o.vision, ierr) || !vctx.setup(venc, r.st, q.ids, recs, r.Tc, ierr)) {
++                    venc.unload();
++                    if (in.stop.load()) {
++                        proto("DONE 0 %d %.1f 0.0 cancel", T0, (now_s() - t_req) * 1000.0);
++                        if (q.is_batch) proto("BADM %d 0", s);
++                        continue;
++                    }
++                    proto("ERR image: %s", ierr.c_str());
++                    continue;
+                 }
++                fprintf(stderr, "[vision] %zu picture(s), %d image rows, encoded in %.2f s%s\n", recs.size(), vctx.n_rows, vctx.t_encode, venc.cpu_mode ? " (CPU)" : "");
++                size_t vf = 0, vt = 0;
++                HCK(hipMemGetInfo(&vf, &vt));
++                if (venc.cpu_mode || vt < ((size_t)15 << 30) || vf < ((size_t)4 << 30)) venc.unload();
++                r.vis = &vctx;
+             }
+-        }
+-        ConvCache::Pick pk;
+-        if (cc.on && !has_images) {
+-            pk = cc.best(q.ids);
+-            if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
+-        }
+-        const bool same_conv = start > 0 && (cc.ck_pos > 0 ? start >= cc.ck_pos - 8 : fwd - start <= 512);
+-        if (cc.on && dirty && fwd >= cc.min_tokens && (pk.ent >= 0 || !same_conv)) {
+-            const std::string protect = pk.path;
+-            cc.park(r, tok, fwd, protect);
+-            dirty = false;
+-            if (pk.ent >= 0) {
++            // KV reuse: pure extension, resident rewind (live or prompt-end ring copy), or parked SSD sequence
++            int start = 0;
++            bool from_ck = false;
++            const int slot_ck = cc.get_ck_pos(s);
++            if (!has_images && reuse && !st_s.has_images && st_s.fwd > 0 && (int)st_s.tok.size() >= st_s.fwd) {
++                const int n = ConvCache::common(st_s.tok.data(), st_s.fwd, q.ids);
++                if (n == st_s.fwd && st_s.fwd < T0) start = st_s.fwd;
++                else if (n == st_s.fwd && st_s.fwd == T0 && st_s.fwd >= 1 && r.ring > r.c.window + 1) start = T0 - 1;
++                else if (cc.on && n > 0) {
++                    const int s_live = cc.start_for(n, st_s.fwd, T0);
++                    const int s_ck = (slot_ck > 0 && slot_ck <= st_s.fwd) ? cc.start_for(n, slot_ck, T0) : -1;
++                    if (s_live > 0 && s_live >= s_ck) start = s_live;
++                    else if (s_ck > 0) {
++                        start = s_ck;
++                        from_ck = true;
++                    }
++                }
++            }
++            ConvCache::Pick pk;
++            if (cc.on && !has_images) {
+                 pk = cc.best(q.ids);
+                 if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
+             }
+-        }
+-        if (pk.ent >= 0) {
+-            std::string cerr;
+-            if (cc.restore(r, pk, q.ids, cerr)) {
+-                start = pk.start;
+-                from_ck = false;
+-                dirty = false;
+-            } else {
+-                fprintf(stderr, "[convcache] %s: reading the prompt instead\n", cerr.c_str());
+-                start = 0;
+-                from_ck = false;
+-            }
+-        } else if (from_ck) {
+-            cc.restore_checkpoint(r);
+-        }
+-        if (start == 0 || pk.ent >= 0) cc.ck_pos = -1;
+-        tok.assign(q.ids.begin(), q.ids.end());
+-        fwd = 0;
+-        if (start > 0) proto("RESUME %d", start);
+-        std::mt19937_64 rng(q.s.seed ? q.s.seed : std::random_device{}());
+-        const double t0 = has_images ? t_req : now_s();  // the prompt time of a picture request includes the picture encoding
+-        int done = start;
+-        bool cancelled = false, failed = false;
+-        r.prefetch_engram(tok.data(), done, std::min(r.Tc, T0 - done));
+-        while (done < T0) {
+-            int T = std::min(r.Tc, T0 - done);
+-            if (!r.forward_chunk(tok.data(), done, T, err)) {
+-                failed = true;
+-                break;
++            const bool same_conv = start > 0 && (slot_ck > 0 ? start >= slot_ck - 8 : st_s.fwd - start <= 512);
++            if (cc.on && st_s.dirty && !st_s.has_images && st_s.fwd >= cc.min_tokens && (pk.ent >= 0 || !same_conv)) {
++                const std::string protect = pk.path;
++                cc.park(r, st_s.tok, st_s.fwd, protect, s);
++                st_s.dirty = false;
++                if (pk.ent >= 0) {
++                    pk = cc.best(q.ids);
++                    if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
++                }
+             }
+-            done += T;
+-            if (done < T0) r.prefetch_engram(tok.data(), done, std::min(r.Tc, T0 - done));
+-            const bool last = done == T0;
+-            if (done > start) dirty = true;
+-            if (last) {
+-                r.head(T, T - 1);
+-                if (use_spec) df.snap_h(0);
++            if (pk.ent >= 0) {
++                std::string cerr;
++                if (cc.restore(r, pk, q.ids, cerr, s)) {
++                    start = pk.start;
++                    from_ck = false;
++                    st_s.dirty = false;
++                } else {
++                    fprintf(stderr, "[convcache] %s: reading the prompt instead\n", cerr.c_str());
++                    start = 0;
++                    from_ck = false;
++                }
++            } else if (from_ck) {
++                cc.restore_checkpoint(r, s);
+             }
+-            HCK(hipStreamSynchronize(r.st));
+-            r.pflush();
+-            const double ms = (now_s() - t0) * 1000.0;
+-            proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
+-            fwd = done;
+-            if (last && !has_images) cc.checkpoint(r, T0);
+-            if (!last && in.stop.load()) {
+-                cancelled = true;
+-                break;
++            if (start == 0 || pk.ent >= 0) cc.set_ck_pos(s, -1);
++            st_s.tok.assign(q.ids.begin(), q.ids.end());
++            st_s.fwd = 0;
++            st_s.has_images = has_images;
++            if (start > 0) proto("RESUME %d", start);
++            std::mt19937_64 rng(q.s.seed ? q.s.seed : std::random_device{}());
++            const double t0 = has_images ? t_req : now_s();
++            int done = start;
++            bool cancelled = false, failed = false;
++            r.prefetch_engram(st_s.tok.data(), done, std::min(r.Tc, T0 - done));
++            while (done < T0) {
++                int T = std::min(r.Tc, T0 - done);
++                if (!r.forward_chunk(st_s.tok.data(), done, T, err)) {
++                    failed = true;
++                    break;
++                }
++                done += T;
++                if (done < T0) r.prefetch_engram(st_s.tok.data(), done, std::min(r.Tc, T0 - done));
++                const bool last = done == T0;
++                if (done > start) st_s.dirty = true;
++                if (last) {
++                    r.head(T, T - 1);
++                    if (use_spec && !q.is_batch) df.snap_h(0);
++                }
++                HCK(hipStreamSynchronize(r.st));
++                r.pflush();
++                const double ms = (now_s() - t0) * 1000.0;
++                proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
++                st_s.fwd = done;
++                if (last && !has_images) cc.checkpoint(r, T0, s);
++                if (!last && in.stop.load()) {
++                    cancelled = true;
++                    break;
++                }
+             }
+-        }
+-        if (failed) {
+-            proto("ERR forward: %s", err.c_str());
+-            return 1;
+-        }
+-        const double prompt_ms = (now_s() - t0) * 1000.0;
+-        int made = 0;
+-        const char* finish = "length";
+-        const double t1 = now_s();
+-        if (cancelled) {
+-            proto("DONE 0 %d %.1f 0.0 cancel", T0, prompt_ms);
+-            fwd = 0;
+-            continue;
+-        }
+-        const int room = max_ctx - T0 - 1;
+-        const int limit = std::min(q.max_new, std::max(0, room));
+-        bool nonfinite = false;
+-        // the logits of the last prompt position are on the device now
+-        const bool greedy_fast = q.s.greedy() && !q.s.penalties();
+-        bool first = true;
+-        const bool spec_path = use_spec && limit > 0;
+-        if (spec_path) {
+-            // DFly2 lossless greedy + exact probabilistic rejection sampling: tokens are emitted as they are accepted
+-            std::string fin, e2;
+-            fwd = spec->run(tok, limit, max_ctx, EOS, EOT, [&](int t) { proto("T %d", t); return !in.stop.load(); }, fin, e2, made, &q.s, &rng);
+-            if (fin == "error") {
+-                proto("ERR spec: %s", e2.c_str());
++            r.vis = nullptr;
++            vctx.release();
++            if (failed) {
++                proto("ERR forward: %s", err.c_str());
+                 return 1;
+             }
+-            finish = fin == "stop" ? "stop" : fin == "cancel" ? "cancel" : "length";
+-            spec->report(stderr, (now_s() - t1) * 1000.0);
+-        }
+-        while (!spec_path && made < limit) {
+-            int next = 0;
+-            if (greedy_fast) {
+-                hipLaunchKernelGGL(k_argmax, dim3(1), dim3(1024), 0, r.st, r.logits, V, r.d_argmax);
+-                int32_t nx = 0;
+-                HCK(hipMemcpy(&nx, r.d_argmax, 4, hipMemcpyDeviceToHost));
+-                next = nx;
+-            } else {
+-                HCK(hipMemcpy(hl.data(), r.logits, (size_t)V * 4, hipMemcpyDeviceToHost));
+-                if (!finite_row(hl.data(), V)) {
+-                    nonfinite = true;
++            const double prompt_ms = (now_s() - t0) * 1000.0;
++            if (cancelled) {
++                proto("DONE 0 %d %.1f 0.0 cancel", T0, prompt_ms);
++                if (q.is_batch) proto("BADM %d 0", s);
++                st_s.fwd = 0;
++                st_s.dirty = false;
++                continue;
++            }
++            const int room = max_ctx - T0 - 1;
++            const int limit = std::min(q.max_new, std::max(0, room));
++
++            if (q.is_batch) {
++                // Batch admission: emit first token from prefill logits, DONE, then BADM <slot> <1|0>.
++                const double t1 = now_s();
++                int made = 0;
++                const char* finish = "length";
++                bool nonfinite = false;
++                bool cont = false;
++                if (limit > 0) {
++                    HCK(hipMemcpy(hl_batch.data(), r.logits, (size_t)V * 4, hipMemcpyDeviceToHost));
++                    if (!finite_row(hl_batch.data(), V)) {
++                        nonfinite = true;
++                        finish = "nonfinite";
++                    } else {
++                        int next = sample_host(hl_batch.data(), V, q.s, st_s.tok, rng, q.pen_from);
++                        st_s.tok.push_back(next);
++                        made = 1;
++                        proto("T %d", next);
++                        const bool hit_eos = (next == EOS || next == EOT);
++                        const bool hit_len = (made >= limit);
++                        const bool hit_cancel = in.stop.load();
++                        if (hit_eos) finish = "stop";
++                        else if (hit_cancel) finish = "cancel";
++                        else if (hit_len) finish = "length";
++                        else {
++                            cont = true;
++                            finish = "admit";
++                        }
++                    }
++                }
++                const double adm_ms = (now_s() - t1) * 1000.0;
++                proto("DONE %d %d %.1f %.1f %s 0 0 %d", made, T0, prompt_ms, adm_ms, finish, start);
++                proto("BADM %d %d", s, cont ? 1 : 0);
++                if (cont) {
++                    st_s.active = true;
++                    st_s.limit = limit;
++                    st_s.made = made;
++                    st_s.pen_from = q.pen_from;
++                    st_s.s = q.s;
++                    st_s.rng = rng;
++                    st_s.t_decode = now_s();
++                } else {
++                    if (!reuse || has_images || nonfinite) {
++                        st_s.fwd = 0;
++                        st_s.dirty = false;
++                    }
++                }
++                continue;  // poll any other queued BGEN before stepping
++            }
++
++            // Solo GEN path: full DFly2 K=7 speculative decoding (unchanged speed & quality!)
++            int made = 0;
++            const char* finish = "length";
++            const double t1 = now_s();
++            bool nonfinite = false;
++            const bool greedy_fast = q.s.greedy() && !q.s.penalties();
++            const bool spec_path = use_spec && limit > 0;
++            if (spec_path) {
++                std::string fin, e2;
++                st_s.fwd = spec->run(st_s.tok, limit, max_ctx, EOS, EOT, [&](int t) { proto("T %d", t); return !in.stop.load(); }, fin, e2, made, &q.s, &rng);
++                if (fin == "error") {
++                    proto("ERR spec: %s", e2.c_str());
++                    return 1;
++                }
++                if (made > 0) st_s.dirty = true;
++                finish = fin == "stop" ? "stop" : fin == "cancel" ? "cancel" : "length";
++                spec->report(stderr, (now_s() - t1) * 1000.0);
++            }
++            while (!spec_path && made < limit) {
++                int next = 0;
++                if (greedy_fast) {
++                    hipLaunchKernelGGL(k_argmax, dim3(1), dim3(1024), 0, r.st, r.logits, V, r.d_argmax);
++                    int32_t nx = 0;
++                    HCK(hipMemcpy(&nx, r.d_argmax, 4, hipMemcpyDeviceToHost));
++                    next = nx;
++                } else {
++                    HCK(hipMemcpy(hl_batch.data(), r.logits, (size_t)V * 4, hipMemcpyDeviceToHost));
++                    if (!finite_row(hl_batch.data(), V)) {
++                        nonfinite = true;
++                        break;
++                    }
++                    next = sample_host(hl_batch.data(), V, q.s, st_s.tok, rng, q.pen_from);
++                }
++                st_s.tok.push_back(next);
++                ++made;
++                proto("T %d", next);
++                if (next == EOS || next == EOT) {
++                    finish = "stop";
++                    break;
++                }
++                if (in.stop.load()) {
++                    finish = "cancel";
++                    break;
++                }
++                if (made >= limit) break;
++                int pos = (int)st_s.tok.size() - 1;
++                if (!r.forward_chunk(st_s.tok.data(), pos, 1, err)) {
++                    failed = true;
+                     break;
+                 }
+-                next = sample_host(hl.data(), V, q.s, tok, rng);
++                st_s.fwd = pos + 1;
++                st_s.dirty = true;
++                r.head(1, 0);
++                HCK(hipStreamSynchronize(r.st));
++                r.pflush();
+             }
+-            (void)first;
+-            first = false;
+-            tok.push_back(next);
+-            ++made;
+-            proto("T %d", next);
+-            if (next == EOS || next == EOT) {
+-                finish = "stop";
+-                break;
++            if (failed) {
++                proto("ERR forward: %s", err.c_str());
++                return 1;
+             }
+-            if (in.stop.load()) {
+-                finish = "cancel";
+-                break;
++            if (nonfinite) finish = "nonfinite";
++            if (!reuse || has_images || nonfinite) {
++                st_s.fwd = 0;
++                st_s.dirty = false;
+             }
+-            if (made >= limit) break;
+-            int pos = (int)tok.size() - 1;
+-            if (!r.forward_chunk(tok.data(), pos, 1, err)) {
+-                failed = true;
+-                break;
++            const double decode_ms = (now_s() - t1) * 1000.0;
++            proto("DONE %d %d %.1f %.1f %s 0 0 %d", made, T0, prompt_ms, decode_ms, finish, start);
++            continue;
++        }
++
++        // ---- Active batch decode step: process BSTOPs, then step all active slots together in ONE forward pass ----
++        int act_slots[8] = {};
++        int act_pos[8] = {};
++        const int32_t* act_toks[8] = {};
++        int B = 0;
++        for (int s = 0; s < eff_batch; ++s) {
++            SlotState& st_s = slots[s];
++            if (!st_s.active) continue;
++            if (in.bstop_slot(s).exchange(false)) {
++                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++                st_s.active = false;
++                if (!reuse || st_s.has_images) {
++                    st_s.fwd = 0;
++                    st_s.dirty = false;
++                }
++                proto("BDONE %d %d cancel %.1f", s, st_s.made, dec_ms);
++                continue;
+             }
+-            fwd = pos + 1;
+-            r.head(1, 0);
+-            HCK(hipStreamSynchronize(r.st));
+-            r.pflush();
++            const int pos = st_s.fwd;
++            if (pos < 0 || pos >= (int)st_s.tok.size() || pos >= max_ctx - 1) {
++                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++                st_s.active = false;
++                if (!reuse || st_s.has_images) {
++                    st_s.fwd = 0;
++                    st_s.dirty = false;
++                }
++                proto("BDONE %d %d length %.1f", s, st_s.made, dec_ms);
++                continue;
++            }
++            act_slots[B] = s;
++            act_pos[B] = pos;
++            act_toks[B] = st_s.tok.data();
++            ++B;
+         }
+-        if (failed) {
+-            proto("ERR forward: %s", err.c_str());
++        if (B == 0) continue;
++
++        if (!r.forward_batch_decode(act_slots, act_pos, act_toks, B, err)) {
++            proto("ERR forward_batch: %s", err.c_str());
+             return 1;
+         }
+-        if (nonfinite) finish = "nonfinite";
+-        if (!reuse || has_images) fwd = 0;
+-        r.vis = nullptr;
+-        const double decode_ms = (now_s() - t1) * 1000.0;
+-        proto("DONE %d %d %.1f %.1f %s 0 0 %d", made, T0, prompt_ms, decode_ms, finish, start);
++        HCK(hipMemcpyAsync(hl_batch.data(), r.logits, (size_t)B * V * 4, hipMemcpyDeviceToHost, r.st));
++        HCK(hipStreamSynchronize(r.st));
++        r.pflush();
++
++        for (int b = 0; b < B; ++b) {
++            const int s = act_slots[b];
++            SlotState& st_s = slots[s];
++            st_s.fwd = act_pos[b] + 1;
++            st_s.dirty = true;
++            if (in.bstop_slot(s).exchange(false)) {
++                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++                st_s.active = false;
++                if (!reuse || st_s.has_images) {
++                    st_s.fwd = 0;
++                    st_s.dirty = false;
++                }
++                proto("BDONE %d %d cancel %.1f", s, st_s.made, dec_ms);
++                continue;
++            }
++            float* lg = hl_batch.data() + (size_t)b * V;
++            if (!finite_row(lg, V)) {
++                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++                st_s.active = false;
++                st_s.fwd = 0;
++                st_s.dirty = false;
++                proto("BDONE %d %d nonfinite %.1f", s, st_s.made, dec_ms);
++                continue;
++            }
++            int next = sample_host(lg, V, st_s.s, st_s.tok, st_s.rng, st_s.pen_from);
++            st_s.tok.push_back(next);
++            ++st_s.made;
++            proto("BT %d %d", s, next);
++            const char* fin = nullptr;
++            if (next == EOS || next == EOT) fin = "stop";
++            else if (st_s.made >= st_s.limit) fin = "length";
++            else if (in.bstop_slot(s).exchange(false)) fin = "cancel";
++            if (fin) {
++                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++                st_s.active = false;
++                if (!reuse || st_s.has_images) {
++                    st_s.fwd = 0;
++                    st_s.dirty = false;
++                }
++                proto("BDONE %d %d %s %.1f", s, st_s.made, fin, dec_ms);
++            }
++        }
++    }
++    if (cc.on) {
++        for (int s = 0; s < eff_batch; ++s) {
++            if (slots[s].dirty && !slots[s].has_images && slots[s].fwd >= cc.min_tokens) {
++                r.bind_slot(s);
++                cc.park(r, slots[s].tok, slots[s].fwd, "", s);
++            }
++        }
+     }
+-    if (cc.on && dirty && fwd >= cc.min_tokens) cc.park(r, tok, fwd);
+     HCK(hipDeviceSynchronize());
+     return 0;
+ }
