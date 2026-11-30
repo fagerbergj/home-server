@@ -29,6 +29,7 @@
         "hy4-flash": {
           "contextWindow": 262144,
           "maxTokens": 32768,
+          "thinkingBudget": 8192,
           "reasoning": true,
           "images": true,
           "price": {
