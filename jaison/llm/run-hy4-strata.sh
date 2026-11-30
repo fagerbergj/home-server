@@ -14,10 +14,10 @@ STRATA_DIR="${STRATA_DIR:-/mnt/cache/strata}"
 MAX_CTX="${MAX_CTX:-262144}"
 BATCH_SLOTS="${BATCH_SLOTS:-4}"
 ENGRAM_CACHE_MIB="${ENGRAM_CACHE_MIB:-32768}"
-# 32 GiB tmpfs holds ~15x 89k-token (~2 GB) conversations; min 2048 tokens stops one-shot
-# judge calls from churning long sessions. Patched strata-hy4 (hy4/patches/04-strata-convcache-fix.patch)
-# fixes the upstream stale-index bug in hy4_serve.hip.h and preserves shared subagent branch points.
-CONV_CACHE_GIB="${CONV_CACHE_GIB:-32}"
+# 48 GiB tmpfs holds ~20+ long conversations; min 2048 tokens stops one-shot judge calls from
+# churning long sessions. Patched strata-hy4 (hy4/patches/04-strata-convcache-fix.patch +
+# 05-strata-hy4-batch.patch) fixes stale-index lookup, cross-slot live KV swaps, and interleaved prefill.
+CONV_CACHE_GIB="${CONV_CACHE_GIB:-48}"
 CONV_CACHE_MIN_TOK="${CONV_CACHE_MIN_TOK:-2048}"
 GPUS="${GPUS:-0,1,2,3}"
 PACK="${PACK:-Hy4-Flash-SQ-128.strata}"
@@ -28,13 +28,13 @@ docker rm -f "$NAME" >/dev/null 2>&1 || true
 trap 'docker logs "$NAME" > /tmp/hy4-strata-last.log 2>&1 || true; docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT INT TERM
 
 # --ulimit memlock=-1:-1 lets strata-hy4 pin host bounce/embed buffers cleanly.
-# Private 36 GiB tmpfs backs /convcache in RAM so parked conversations restore in ms and free on stop.
+# Private 52 GiB tmpfs backs /convcache in RAM so parked conversations restore in ms and free on stop.
 docker run --init --name "$NAME" --no-healthcheck \
   --device /dev/kfd --device /dev/dri \
   --group-add video --group-add 991 \
   --ipc=host --shm-size 8g \
   --ulimit memlock=-1:-1 \
-  --mount type=tmpfs,destination=/convcache,tmpfs-size=36G \
+  --mount type=tmpfs,destination=/convcache,tmpfs-size=52G \
   -v "$STRATA_DIR":/strata:ro \
   -p "127.0.0.1:${PORT}:${PORT}" \
   -e PYTHONPATH=/strata/repo/terminal \

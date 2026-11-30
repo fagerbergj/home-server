@@ -1,5 +1,5 @@
 diff --git a/engine/src/hy4flash/run/hy4_convcache.h b/engine/src/hy4flash/run/hy4_convcache.h
-index de4fa5b..b65fe29 100644
+index de4fa5b..897f535 100644
 --- a/engine/src/hy4flash/run/hy4_convcache.h
 +++ b/engine/src/hy4flash/run/hy4_convcache.h
 @@ -56,7 +56,7 @@ public:
@@ -11,7 +11,7 @@ index de4fa5b..b65fe29 100644
  
      static constexpr size_t ROW_B = (size_t)576 * 2, IVG_B = (size_t)256 * 2, POOL_B = (size_t)128 * 2;
  
-@@ -65,10 +65,23 @@ public:
+@@ -65,10 +65,29 @@ public:
      ConvCache& operator=(const ConvCache&) = delete;
      ~ConvCache() {
          if (stg_) { (void)hipHostFree(stg_); stg_ = nullptr; }
@@ -30,6 +30,12 @@ index de4fa5b..b65fe29 100644
 +        if (slot < 0 || slot >= (int)ck_pos_.size()) return;
 +        ck_pos_[slot] = pos;
 +        if (slot == 0) ck_pos = pos;
++    }
++    void swap_ck_slots(int a, int b) {
++        if (a == b || a < 0 || b < 0 || a >= (int)ckbufs_.size() || b >= (int)ckbufs_.size()) return;
++        std::swap(ckbufs_[a], ckbufs_[b]);
++        std::swap(ck_pos_[a], ck_pos_[b]);
++        ck_pos = ck_pos_[0];
      }
  
 -    bool init(Runner& r, const std::string& d, double gib, int min_tok, const std::string& model_path) {
@@ -37,7 +43,7 @@ index de4fa5b..b65fe29 100644
          dir = d;
          budget = (uint64_t)(gib * 1073741824.0);
          min_tokens = std::max(64, min_tok);
-@@ -94,12 +107,18 @@ public:
+@@ -94,12 +113,18 @@ public:
                  swa_mask_ |= 1ull << l;
                  ++nswa_;
              }
@@ -59,7 +65,7 @@ index de4fa5b..b65fe29 100644
          return true;
      }
  
-@@ -112,24 +131,27 @@ public:
+@@ -112,24 +137,27 @@ public:
          return s;
      }
  
@@ -93,7 +99,7 @@ index de4fa5b..b65fe29 100644
                  off += ring_b();
              }
      }
-@@ -164,8 +186,10 @@ public:
+@@ -164,8 +192,10 @@ public:
          return i;
      }
  
@@ -105,7 +111,7 @@ index de4fa5b..b65fe29 100644
          const double t0 = now_s();
          HCK(hipDeviceSynchronize());
          CcEntry e;
-@@ -183,9 +207,9 @@ public:
+@@ -183,9 +213,9 @@ public:
          h.nring = 1;
          h.ring_pos[0] = fwd;
          h.ring_pos[1] = -1;
@@ -117,7 +123,7 @@ index de4fa5b..b65fe29 100644
          }
          e.toks.assign(tok.begin(), tok.begin() + fwd);
          uint64_t key = 1469598103934665603ull;
-@@ -202,7 +226,7 @@ public:
+@@ -202,7 +232,7 @@ public:
          bool ok = wr(fd, &h, sizeof h) && wr(fd, e.toks.data(), (size_t)fwd * 4);
          for (int l = 0; ok && l < nl_; ++l)
              if (swa(l)) ok = d2f(fd, r.kcache[l], ring_b());
@@ -126,7 +132,7 @@ index de4fa5b..b65fe29 100644
          for (int l = 0; ok && l < nl_; ++l) {
              if (swa(l)) continue;
              ok = d2f(fd, r.kcache[l], (size_t)fwd * ROW_B) && d2f(fd, r.ivg[l], (size_t)fwd * IVG_B) && d2f(fd, r.pooled[l], (size_t)(fwd / 4 + 1) * POOL_B);
-@@ -241,7 +265,7 @@ public:
+@@ -241,7 +271,7 @@ public:
          return true;
      }
  
@@ -135,7 +141,7 @@ index de4fa5b..b65fe29 100644
          size_t idx = (size_t)-1;
          if (p.ent >= 0 && (size_t)p.ent < ents_.size() && ents_[(size_t)p.ent].path == p.path) {
              idx = (size_t)p.ent;
-@@ -298,7 +322,7 @@ public:
+@@ -298,7 +328,7 @@ public:
              return false;
          }
          touch(idx);
@@ -144,7 +150,7 @@ index de4fa5b..b65fe29 100644
          fprintf(stderr, "[convcache] restored %d of %d parked tokens (ring set at %d) in %.0f ms\n", s, h.ntok, h.ring_pos[p.set], (now_s() - t0) * 1000.0);
          return true;
      }
-@@ -308,7 +332,8 @@ public:
+@@ -308,7 +338,8 @@ public:
  private:
      static constexpr size_t STG = (size_t)64 << 20;
      uint8_t* stg_ = nullptr;
@@ -155,15 +161,16 @@ index de4fa5b..b65fe29 100644
      std::string model_;
      uint64_t model_bytes_ = 0, swa_mask_ = 0;
 diff --git a/engine/src/hy4flash/run/hy4_graph.hip.h b/engine/src/hy4flash/run/hy4_graph.hip.h
-index bccfcaa..1543300 100644
+index bccfcaa..ff800f9 100644
 --- a/engine/src/hy4flash/run/hy4_graph.hip.h
 +++ b/engine/src/hy4flash/run/hy4_graph.hip.h
-@@ -173,6 +173,137 @@ public:
+@@ -173,6 +173,168 @@ public:
      int kv_dev_limit = 0;
      bool kv_is_host = false;
      bool kv_q8 = false;
 +    // Multi-slot continuous batching (--batch N): Slot 0 wraps the primary VRAM KV/IndexPool allocated by init();
-+    // Slots 1..N-1 keep 30 SWA rings in VRAM (88.5 MB/slot) and 12 sparse KV + IndexPool layers in mapped pinned host RAM.
++    // Slots 1..N-1 keep 30 SWA rings (84 MiB/slot) and 12 IndexPool pooled tables (187 MiB/slot) in VRAM when
++    // headroom allows, and 12 sparse KV + ivg layers in mapped pinned host RAM (~5.0 GiB/slot).
 +    struct KvSlot {
 +        std::vector<__half*> kcache;
 +        std::vector<__half*> ivg;
@@ -173,12 +180,13 @@ index bccfcaa..1543300 100644
 +        int kv_alloc_pos = 0;
 +        int slots_sparse = 0;
 +        bool kv_is_host = false;
++        bool is_primary_vram = false;
 +    };
 +    std::vector<KvSlot> kv_slots;
 +    int cur_slot = 0;
 +    int num_kv_slots() const { return kv_slots.empty() ? 1 : (int)kv_slots.size(); }
 +    void free_extra_kv_slots() {
-+        for (size_t s = 1; s < kv_slots.size(); ++s) {
++        for (size_t s = 0; s < kv_slots.size(); ++s) {
 +            for (void* p : kv_slots[s].owned_dev) if (p) (void)hipFree(p);
 +            for (void* p : kv_slots[s].owned_host) if (p) (void)hipHostFree(p);
 +            kv_slots[s].owned_dev.clear();
@@ -209,6 +217,27 @@ index bccfcaa..1543300 100644
 +        kv_is_host = ks.kv_is_host;
 +        cur_slot = s;
 +        ++kv_gen;
++#if HY4_HAS_GRAPHS
++        cg_clear();
++#endif
++    }
++    void swap_kv_slots(int a, int b) {
++        if (kv_slots.empty() || a == b || a < 0 || b < 0 || a >= (int)kv_slots.size() || b >= (int)kv_slots.size()) return;
++        sync_cur_slot();
++        std::swap(kv_slots[a], kv_slots[b]);
++        if (cur_slot == a) cur_slot = b;
++        else if (cur_slot == b) cur_slot = a;
++        const KvSlot& ks = kv_slots[cur_slot];
++        kcache = ks.kcache;
++        ivg = ks.ivg;
++        pooled = ks.pooled;
++        kv_alloc_pos = ks.kv_alloc_pos;
++        slots_sparse = ks.slots_sparse;
++        kv_is_host = ks.kv_is_host;
++        ++kv_gen;
++#if HY4_HAS_GRAPHS
++        cg_clear();
++#endif
 +    }
 +    int init_batch_slots(int n_slots) {
 +        n_slots = std::max(1, std::min(n_slots, 8));
@@ -217,12 +246,18 @@ index bccfcaa..1543300 100644
 +        kv_slots.resize(1);
 +        cur_slot = 0;
 +        sync_cur_slot();
++        kv_slots[0].is_primary_vram = true;
 +        const int sp_slots = ((max_ctx + 8 + 15) / 16) * 16;
 +        const size_t swa_by = mla_cache_bytes(ring, kv_q8);
 +        const size_t sp_by = mla_cache_bytes(sp_slots, kv_q8);
 +        const size_t ivg_by = (size_t)(max_ctx + 8) * 256 * 2;
 +        const size_t pool_by = (size_t)(max_ctx / 4 + 8) * 128 * 2;
-+        size_t extra_vram = 0, extra_host = 0;
++        size_t extra_vram_swa = 0, extra_vram_pool = 0, extra_host = 0;
++        int n_swa = 0, n_sp = 0;
++        for (int il = 0; il < c.n_layers; ++il) {
++            if (c.is_swa[il]) ++n_swa;
++            else ++n_sp;
++        }
 +        for (int s = 1; s < n_slots; ++s) {
 +            KvSlot ks;
 +            ks.kcache.assign(c.n_layers, nullptr);
@@ -248,33 +283,34 @@ index bccfcaa..1543300 100644
 +                extra_host += bytes;
 +                return dp;
 +            };
-+            // Keep SWA rings in VRAM when >= 1.5 GiB headroom remains (for vision + scratch), else mapped host RAM
++            auto alloc_dev_or_mapped = [&](size_t bytes, bool try_vram, size_t& vram_acc) -> void* {
++                if (try_vram) {
++                    void* dp = nullptr;
++                    if (hipMalloc(&dp, bytes) == hipSuccess && dp) {
++                        HCK(hipMemset(dp, 0, bytes));
++                        ks.owned_dev.push_back(dp);
++                        vram_acc += bytes;
++                        return dp;
++                    }
++                    (void)hipGetLastError();
++                }
++                return alloc_mapped(bytes);
++            };
++            // Keep SWA rings AND IndexPool pooled tables in VRAM when >= 2.0 GiB headroom remains for GPU vision + scratch
 +            size_t fr = 0, tot = 0;
 +            HCK(hipMemGetInfo(&fr, &tot));
-+            int n_swa = 0;
-+            for (int il = 0; il < c.n_layers; ++il) if (c.is_swa[il]) ++n_swa;
-+            const bool swa_in_vram = fr > (size_t)n_swa * swa_by + (1536ull << 20);
++            const size_t swa_tot = (size_t)n_swa * swa_by;
++            const size_t pool_tot = (size_t)n_sp * pool_by;
++            const bool swa_in_vram = fr > swa_tot + (1536ull << 20);
++            const bool pool_in_vram = fr > swa_tot + pool_tot + (2048ull << 20);
 +            for (int il = 0; il < c.n_layers && ok; ++il) {
 +                if (c.is_swa[il]) {
-+                    if (swa_in_vram) {
-+                        void* dp = nullptr;
-+                        if (hipMalloc(&dp, swa_by) == hipSuccess && dp) {
-+                            HCK(hipMemset(dp, 0, swa_by));
-+                            ks.kcache[il] = (__half*)dp;
-+                            ks.owned_dev.push_back(dp);
-+                            extra_vram += swa_by;
-+                        } else {
-+                            (void)hipGetLastError();
-+                            ks.kcache[il] = (__half*)alloc_mapped(swa_by);
-+                        }
-+                    } else {
-+                        ks.kcache[il] = (__half*)alloc_mapped(swa_by);
-+                    }
++                    ks.kcache[il] = (__half*)alloc_dev_or_mapped(swa_by, swa_in_vram, extra_vram_swa);
 +                    if (!ks.kcache[il]) ok = false;
 +                } else {
 +                    ks.kcache[il] = (__half*)alloc_mapped(sp_by);
 +                    ks.ivg[il] = (__half*)alloc_mapped(ivg_by);
-+                    ks.pooled[il] = (__half*)alloc_mapped(pool_by);
++                    ks.pooled[il] = (__half*)alloc_dev_or_mapped(pool_by, pool_in_vram, extra_vram_pool);
 +                    if (!ks.kcache[il] || !ks.ivg[il] || !ks.pooled[il]) ok = false;
 +                }
 +            }
@@ -288,15 +324,16 @@ index bccfcaa..1543300 100644
 +        }
 +        size_t fr2 = 0, tot2 = 0;
 +        HCK(hipMemGetInfo(&fr2, &tot2));
-+        fprintf(stderr, "[batch] %zu live KV slots x %d ctx = %lld tokens (slot 0 primary; extra %zu slots: %.2f GiB VRAM SWA + %.2f GiB pinned host sparse, GPU0 free %.2f GiB)\n",
++        fprintf(stderr, "[batch] %zu live KV slots x %d ctx = %lld tokens (slot 0 primary; extra %zu slots: %.2f GiB VRAM [SWA %.2f + pooled %.2f] + %.2f GiB pinned host sparse, GPU0 free %.2f GiB)\n",
 +                kv_slots.size(), max_ctx, (long long)kv_slots.size() * max_ctx, kv_slots.size() - 1,
-+                extra_vram / 1073741824.0, extra_host / 1073741824.0, fr2 / 1073741824.0);
++                (extra_vram_swa + extra_vram_pool) / 1073741824.0, extra_vram_swa / 1073741824.0, extra_vram_pool / 1073741824.0,
++                extra_host / 1073741824.0, fr2 / 1073741824.0);
 +        return (int)kv_slots.size();
 +    }
      int mla_ws_gen = 0;
      uint64_t kv_gen = 0;
      void ensure_logits(int rows) {
-@@ -1226,12 +1357,14 @@ public:
+@@ -1226,12 +1388,14 @@ public:
      ~Runner() {
          cg_clear();
          destroy_peer_runs();
@@ -311,16 +348,16 @@ index bccfcaa..1543300 100644
          if (h_experts) { (void)hipHostFree(h_experts); h_experts = nullptr; }
          if (h_hyb_pack) { (void)hipHostFree(h_hyb_pack); h_hyb_pack = nullptr; }
      }
-@@ -3406,7 +3539,7 @@ public:
+@@ -3406,7 +3570,7 @@ public:
  #ifdef STRATA_HY4_DISTRIBUTED
          cg_remote_hyb = (remote_experts != nullptr && hyb);
  #endif
 -        if (cuda_graph_on && !cg_remote_hyb && T <= 8 && !dump && !prof && !prof2 && !(!is_tree && vis && vis->needs_fix(p0, T)))
-+        if (cuda_graph_on && cur_slot == 0 && !cg_remote_hyb && T <= 8 && !dump && !prof && !prof2 && !(!is_tree && vis && vis->needs_fix(p0, T)))
++        if (cuda_graph_on && (kv_slots.empty() || kv_slots[cur_slot].is_primary_vram) && !cg_remote_hyb && T <= 8 && !dump && !prof && !prof2 && !(!is_tree && vis && vis->needs_fix(p0, T)))
              return forward_chunk_graph(tok_all, p0, T, err, tree);
  #endif
          HCK(hipMemcpyAsync(d_ids, is_tree ? tree->tok : (tok_all + p0), (size_t)T * 4, hipMemcpyHostToDevice, st));
-@@ -3465,6 +3598,186 @@ public:
+@@ -3465,6 +3629,186 @@ public:
          p_eng = p_attn_swa = p_attn_sp = p_mlp0 = p_moe = 0;
      }
  
@@ -536,7 +573,7 @@ index d4ff3d8..6dc7b82 100644
          so.draft = draft;
          so.dfly_override = dfly_override;
 diff --git a/engine/src/hy4flash/run/hy4_serve.hip.h b/engine/src/hy4flash/run/hy4_serve.hip.h
-index ea4bc36..3b992d2 100644
+index ea4bc36..f995f92 100644
 --- a/engine/src/hy4flash/run/hy4_serve.hip.h
 +++ b/engine/src/hy4flash/run/hy4_serve.hip.h
 @@ -50,6 +50,7 @@ struct ServeOpts {
@@ -737,7 +774,7 @@ index ea4bc36..3b992d2 100644
      size_t f2 = 0, t2 = 0;
      HCK(hipMemGetInfo(&f2, &t2));
      std::string base = o.model;
-@@ -363,253 +428,466 @@ inline int hy4_serve_main(const ServeOpts& o) {
+@@ -363,253 +428,528 @@ inline int hy4_serve_main(const ServeOpts& o) {
          else fprintf(stderr, "[vision] disabled: %s\n", verr.c_str());
      }
      ConvCache cc;
@@ -760,22 +797,45 @@ index ea4bc36..3b992d2 100644
 +        for (int s = 0; s < eff_batch; ++s) if (slots[s].active) return true;
 +        return false;
 +    };
++    auto eval_slot_match = [&](int idx, const std::vector<int32_t>& ids, bool& from_ck_out) -> int {
++        from_ck_out = false;
++        const SlotState& st = slots[idx];
++        const int T0 = (int)ids.size();
++        if (!reuse || st.has_images || st.fwd <= 0 || (int)st.tok.size() < st.fwd) return 0;
++        const int n = ConvCache::common(st.tok.data(), st.fwd, ids);
++        if (n == st.fwd && st.fwd < T0) return st.fwd;
++        if (n == st.fwd && st.fwd == T0 && st.fwd >= 1 && r.ring > r.c.window + 1) return T0 - 1;
++        if (cc.on && n > 0) {
++            const int s_live = cc.start_for(n, st.fwd, T0);
++            const int slot_ck = cc.get_ck_pos(idx);
++            const int s_ck = (slot_ck > 0 && slot_ck <= st.fwd) ? cc.start_for(n, slot_ck, T0) : -1;
++            if (s_live > 0 && s_live >= s_ck) return s_live;
++            if (s_ck > 0) {
++                from_ck_out = true;
++                return s_ck;
++            }
++        }
++        return 0;
++    };
 +    auto pick_solo_slot = [&](const std::vector<int32_t>& ids, bool has_images) -> int {
 +        if (eff_batch <= 1) return 0;
-+        int best_s = -1, best_n = -1;
++        int best_s = -1, best_n = 0;
 +        if (!has_images && reuse) {
 +            for (int s = 0; s < eff_batch; ++s) {
-+                if (slots[s].active || slots[s].has_images || slots[s].fwd <= 0 || (int)slots[s].tok.size() < slots[s].fwd) continue;
-+                int n = ConvCache::common(slots[s].tok.data(), slots[s].fwd, ids);
-+                if (n > best_n) {
-+                    best_n = n;
++                if (slots[s].active) continue;
++                bool fck = false;
++                int m = eval_slot_match(s, ids, fck);
++                if (m > best_n) {
++                    best_n = m;
 +                    best_s = s;
 +                }
 +            }
 +        }
-+        // Prefer an inactive slot with a meaningful prefix match (e.g. BSTOP -> solo handback); otherwise Slot 0 (VRAM)
++        // Prefer an inactive slot with a meaningful prefix match (e.g. BSTOP -> solo handback or stripped-<think> turn);
++        // otherwise prefer the 100%-VRAM primary slot for maximum solo DFly2 speed.
 +        if (best_s >= 0 && (best_n > 256 || best_n >= (int)ids.size() - 1)) return best_s;
-+        if (!slots[0].active) return 0;
++        for (int s = 0; s < eff_batch; ++s)
++            if (!slots[s].active && s < (int)r.kv_slots.size() && r.kv_slots[s].is_primary_vram) return s;
 +        for (int s = 0; s < eff_batch; ++s) if (!slots[s].active) return s;
 +        return -1;
 +    };
@@ -791,17 +851,7 @@ index ea4bc36..3b992d2 100644
 -        if (!parse_gen(line, q, perr)) {
 -            proto("ERR %s", perr.c_str());
 -            continue;
-+    while (true) {
-+        std::string line;
-+        bool got_line = false;
-+        if (any_active()) {
-+            bool eof = false;
-+            got_line = in.try_next(line, eof);
-+            if (!got_line && eof) break;
-+        } else {
-+            if (!in.next(line)) break;
-+            got_line = true;
-         }
+-        }
 -        in.stop.store(false);
 -        // HY4-VISION (protocol 1.6b): image=<path> keys, one per image-pad token of the ids. Decode + resize the pictures (CPU), expand each pad to its run, tell serve with IMG lines.
 -        r.vis = nullptr;
@@ -813,14 +863,23 @@ index ea4bc36..3b992d2 100644
 -            std::string ierr;
 -            if (!images_ok) {
 -                proto("ERR image: this engine was started without the Vision shard (--vision Hy4-Flash-Vision.strata)");
-+
-+        if (got_line) {
-+            if (line == "QUIT") break;
-+            if (line.empty()) continue;
-+            GenReq q;
-+            std::string perr;
-+            if (!parse_gen(line, q, perr)) {
-+                proto("ERR %s", perr.c_str());
++    // Reusable single batch-decode step (called both by the main loop and interleaved between BGEN prefill chunks).
++    auto run_batch_step = [&]() -> bool {
++        int act_slots[8] = {};
++        int act_pos[8] = {};
++        const int32_t* act_toks[8] = {};
++        int B = 0;
++        for (int s = 0; s < eff_batch; ++s) {
++            SlotState& st_s = slots[s];
++            if (!st_s.active) continue;
++            if (in.bstop_slot(s).exchange(false)) {
++                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++                st_s.active = false;
++                if (!reuse || st_s.has_images) {
++                    st_s.fwd = 0;
++                    st_s.dirty = false;
++                }
++                proto("BDONE %d %d cancel %.1f", s, st_s.made, dec_ms);
                  continue;
              }
 -            bool bad = false;
@@ -829,6 +888,126 @@ index ea4bc36..3b992d2 100644
 -                if (!prepare_picture(f, VitCfg().min_pixels, o.image_max_pixels, rc, ierr)) {
 -                    bad = true;
 -                    break;
++            const int pos = st_s.fwd;
++            if (pos < 0 || pos >= (int)st_s.tok.size() || pos >= max_ctx - 1) {
++                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++                st_s.active = false;
++                if (!reuse || st_s.has_images) {
++                    st_s.fwd = 0;
++                    st_s.dirty = false;
+                 }
+-                recs.push_back(std::move(rc));
+-            }
+-            std::vector<int32_t> ex;
+-            if (bad || !expand_image_pads(q.ids, VitCfg().image_token, recs, ex, ierr)) {
+-                proto("ERR image: %s", ierr.c_str());
++                proto("BDONE %d %d length %.1f", s, st_s.made, dec_ms);
+                 continue;
+             }
+-            q.ids.swap(ex);
+-            for (size_t i = 0; i < recs.size(); ++i) proto("IMG %zu %d", i + 1, image_token_count(recs[i].h, recs[i].w));
+-        } else if (std::find(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token) != q.ids.end()) {
+-            proto("ERR image: 0 files for %d image placeholders", (int)std::count(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token));
+-            continue;
++            act_slots[B] = s;
++            act_pos[B] = pos;
++            act_toks[B] = st_s.tok.data();
++            ++B;
+         }
+-        const int T0 = (int)q.ids.size();
+-        if (T0 == 0) {
+-            proto("ERR empty prompt");
+-            continue;
++        if (B == 0) return true;
++
++        if (!r.forward_batch_decode(act_slots, act_pos, act_toks, B, err)) {
++            proto("ERR forward_batch: %s", err.c_str());
++            return false;
+         }
+-        if (T0 >= max_ctx) {
+-            proto("ERR prompt exceeds context (%d of %d)", T0, max_ctx);
+-            continue;
++        HCK(hipMemcpyAsync(hl_batch.data(), r.logits, (size_t)B * V * 4, hipMemcpyDeviceToHost, r.st));
++        HCK(hipStreamSynchronize(r.st));
++        r.pflush();
++
++        for (int b = 0; b < B; ++b) {
++            const int s = act_slots[b];
++            SlotState& st_s = slots[s];
++            st_s.fwd = act_pos[b] + 1;
++            st_s.dirty = true;
++            if (in.bstop_slot(s).exchange(false)) {
++                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++                st_s.active = false;
++                if (!reuse || st_s.has_images) {
++                    st_s.fwd = 0;
++                    st_s.dirty = false;
++                }
++                proto("BDONE %d %d cancel %.1f", s, st_s.made, dec_ms);
++                continue;
++            }
++            float* lg = hl_batch.data() + (size_t)b * V;
++            if (!finite_row(lg, V)) {
++                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++                st_s.active = false;
++                st_s.fwd = 0;
++                st_s.dirty = false;
++                proto("BDONE %d %d nonfinite %.1f", s, st_s.made, dec_ms);
++                continue;
++            }
++            int next = sample_host(lg, V, st_s.s, st_s.tok, st_s.rng, st_s.pen_from);
++            st_s.tok.push_back(next);
++            ++st_s.made;
++            proto("BT %d %d", s, next);
++            const char* fin = nullptr;
++            if (next == EOS || next == EOT) fin = "stop";
++            else if (st_s.made >= st_s.limit) fin = "length";
++            else if (in.bstop_slot(s).exchange(false)) fin = "cancel";
++            if (fin) {
++                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++                st_s.active = false;
++                if (!reuse || st_s.has_images) {
++                    st_s.fwd = 0;
++                    st_s.dirty = false;
++                }
++                proto("BDONE %d %d %s %.1f", s, st_s.made, fin, dec_ms);
++            }
+         }
+-        if (q.prefill_only) {
+-            proto("ERR prefill=1 is not supported");
+-            continue;
++        return true;
++    };
++    while (true) {
++        std::string line;
++        bool got_line = false;
++        if (any_active()) {
++            bool eof = false;
++            got_line = in.try_next(line, eof);
++            if (!got_line && eof) break;
++        } else {
++            if (!in.next(line)) break;
++            got_line = true;
+         }
+-        // HY4-VISION: encode the pictures now (loads the shard on first use); the runner hooks fill the prompt's image rows. No KV reuse across picture requests.
+-        if (has_images) {
+-            std::string ierr;
+-            venc.cancel = &in.stop;
+-            r.vcache_release_vram(1280ull << 20);  // reclaim ~1.25 GiB from tail vcache slabs for vision weights + encode scratch
+-            if (!venc.load(o.vision, ierr) || !vctx.setup(venc, r.st, q.ids, recs, r.Tc, ierr)) {
+-                venc.unload();
+-                if (in.stop.load()) {
+-                    proto("DONE 0 %d %.1f 0.0 cancel", T0, (now_s() - t_req) * 1000.0);
++
++        if (got_line) {
++            if (line == "QUIT") break;
++            if (line.empty()) continue;
++            GenReq q;
++            std::string perr;
++            if (!parse_gen(line, q, perr)) {
++                proto("ERR %s", perr.c_str());
++                continue;
++            }
 +            if (q.is_batch && eff_batch <= 1) {
 +                proto("ERR BGEN: batching is not enabled (start with --batch N)");
 +                continue;
@@ -837,13 +1016,10 @@ index ea4bc36..3b992d2 100644
 +            if (q.is_batch) {
 +                if (s < 0 || s >= eff_batch || slots[s].active) {
 +                    proto("ERR BGEN: slot %d busy or out of range", s);
-+                    continue;
+                     continue;
                  }
--                recs.push_back(std::move(rc));
-             }
--            std::vector<int32_t> ex;
--            if (bad || !expand_image_pads(q.ids, VitCfg().image_token, recs, ex, ierr)) {
 -                proto("ERR image: %s", ierr.c_str());
++            }
 +            in.stop.store(false);
 +            // HY4-VISION (protocol 1.6b): image=<path> keys, one per image-pad token of the ids.
 +            r.vis = nullptr;
@@ -877,56 +1053,6 @@ index ea4bc36..3b992d2 100644
 +                proto("ERR image: 0 files for %d image placeholders", (int)std::count(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token));
                  continue;
              }
--            q.ids.swap(ex);
--            for (size_t i = 0; i < recs.size(); ++i) proto("IMG %zu %d", i + 1, image_token_count(recs[i].h, recs[i].w));
--        } else if (std::find(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token) != q.ids.end()) {
--            proto("ERR image: 0 files for %d image placeholders", (int)std::count(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token));
--            continue;
--        }
--        const int T0 = (int)q.ids.size();
--        if (T0 == 0) {
--            proto("ERR empty prompt");
--            continue;
--        }
--        if (T0 >= max_ctx) {
--            proto("ERR prompt exceeds context (%d of %d)", T0, max_ctx);
--            continue;
--        }
--        if (q.prefill_only) {
--            proto("ERR prefill=1 is not supported");
--            continue;
--        }
--        // HY4-VISION: encode the pictures now (loads the shard on first use); the runner hooks fill the prompt's image rows. No KV reuse across picture requests.
--        if (has_images) {
--            std::string ierr;
--            venc.cancel = &in.stop;
--            r.vcache_release_vram(1280ull << 20);  // reclaim ~1.25 GiB from tail vcache slabs for vision weights + encode scratch
--            if (!venc.load(o.vision, ierr) || !vctx.setup(venc, r.st, q.ids, recs, r.Tc, ierr)) {
--                venc.unload();
--                if (in.stop.load()) {
--                    proto("DONE 0 %d %.1f 0.0 cancel", T0, (now_s() - t_req) * 1000.0);
-+            const int T0 = (int)q.ids.size();
-+            if (T0 == 0) {
-+                proto("ERR empty prompt");
-+                continue;
-+            }
-+            if (T0 >= max_ctx) {
-+                proto("ERR prompt exceeds context (%d of %d)", T0, max_ctx);
-+                continue;
-+            }
-+            if (q.prefill_only) {
-+                proto("ERR prefill=1 is not supported");
-+                continue;
-+            }
-+            if (!q.is_batch) {
-+                s = pick_solo_slot(q.ids, has_images);
-+                if (s < 0) {
-+                    proto("ERR no free slot");
-                     continue;
-                 }
--                proto("ERR image: %s", ierr.c_str());
--                continue;
-             }
 -            fprintf(stderr, "[vision] %zu picture(s), %d image rows, encoded in %.2f s%s\n", recs.size(), vctx.n_rows, vctx.t_encode, venc.cpu_mode ? " (CPU)" : "");
 -            // On <= 12 GB GPUs (or whenever free VRAM < 4 GiB, or CPU fallback), always unload Vision weights immediately after encoding
 -            // so hot MoE experts and elastic KV keep full VRAM headroom (#6528).
@@ -948,6 +1074,38 @@ index ea4bc36..3b992d2 100644
 -                else if (s_ck > 0) {
 -                    start = s_ck;
 -                    from_ck = true;
++            const int T0 = (int)q.ids.size();
++            if (T0 == 0) {
++                proto("ERR empty prompt");
++                continue;
++            }
++            if (T0 >= max_ctx) {
++                proto("ERR prompt exceeds context (%d of %d)", T0, max_ctx);
++                continue;
++            }
++            if (q.prefill_only) {
++                proto("ERR prefill=1 is not supported");
++                continue;
++            }
++            if (!q.is_batch) {
++                s = pick_solo_slot(q.ids, has_images);
++                if (s < 0) {
++                    proto("ERR no free slot");
++                    continue;
+                 }
+             }
+-        }
+-        ConvCache::Pick pk;
+-        if (cc.on && !has_images) {
+-            pk = cc.best(q.ids);
+-            if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
+-        }
+-        const bool same_conv = start > 0 && (cc.ck_pos > 0 ? start >= cc.ck_pos - 8 : fwd - start <= 512);
+-        if (cc.on && dirty && fwd >= cc.min_tokens && (pk.ent >= 0 || !same_conv)) {
+-            const std::string protect = pk.path;
+-            cc.park(r, tok, fwd, protect);
+-            dirty = false;
+-            if (pk.ent >= 0) {
 +            in.bstop_slot(s).store(false);
 +            r.bind_slot(s);
 +            SlotState& st_s = slots[s];
@@ -966,43 +1124,45 @@ index ea4bc36..3b992d2 100644
 +                    }
 +                    proto("ERR image: %s", ierr.c_str());
 +                    continue;
-                 }
++                }
 +                fprintf(stderr, "[vision] %zu picture(s), %d image rows, encoded in %.2f s%s\n", recs.size(), vctx.n_rows, vctx.t_encode, venc.cpu_mode ? " (CPU)" : "");
 +                size_t vf = 0, vt = 0;
 +                HCK(hipMemGetInfo(&vf, &vt));
 +                if (venc.cpu_mode || vt < ((size_t)15 << 30) || vf < ((size_t)4 << 30)) venc.unload();
 +                r.vis = &vctx;
-             }
--        }
--        ConvCache::Pick pk;
--        if (cc.on && !has_images) {
--            pk = cc.best(q.ids);
--            if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
--        }
--        const bool same_conv = start > 0 && (cc.ck_pos > 0 ? start >= cc.ck_pos - 8 : fwd - start <= 512);
--        if (cc.on && dirty && fwd >= cc.min_tokens && (pk.ent >= 0 || !same_conv)) {
--            const std::string protect = pk.path;
--            cc.park(r, tok, fwd, protect);
--            dirty = false;
--            if (pk.ent >= 0) {
-+            // KV reuse: pure extension, resident rewind (live or prompt-end ring copy), or parked SSD sequence
++            }
++            // KV reuse: pure extension, resident rewind (live or prompt-end ring copy), cross-slot live KV swap, or parked SSD sequence
 +            int start = 0;
 +            bool from_ck = false;
-+            const int slot_ck = cc.get_ck_pos(s);
-+            if (!has_images && reuse && !st_s.has_images && st_s.fwd > 0 && (int)st_s.tok.size() >= st_s.fwd) {
-+                const int n = ConvCache::common(st_s.tok.data(), st_s.fwd, q.ids);
-+                if (n == st_s.fwd && st_s.fwd < T0) start = st_s.fwd;
-+                else if (n == st_s.fwd && st_s.fwd == T0 && st_s.fwd >= 1 && r.ring > r.c.window + 1) start = T0 - 1;
-+                else if (cc.on && n > 0) {
-+                    const int s_live = cc.start_for(n, st_s.fwd, T0);
-+                    const int s_ck = (slot_ck > 0 && slot_ck <= st_s.fwd) ? cc.start_for(n, slot_ck, T0) : -1;
-+                    if (s_live > 0 && s_live >= s_ck) start = s_live;
-+                    else if (s_ck > 0) {
-+                        start = s_ck;
-+                        from_ck = true;
++            if (!has_images && reuse) {
++                start = eval_slot_match(s, q.ids, from_ck);
++                // server.py's pick_slot() hardcodes Qwen's TURN_ID=248045, so stripped-<think> follow-ups can land on
++                // an LRU slot while their true live KV sits in another inactive slot. O(1) swap their KV descriptors!
++                if (q.is_batch && eff_batch > 1) {
++                    int best_j = -1, best_sj = start;
++                    bool best_fck = false;
++                    for (int j = 0; j < eff_batch; ++j) {
++                        if (j == s || slots[j].active) continue;
++                        bool fck_j = false;
++                        int sj = eval_slot_match(j, q.ids, fck_j);
++                        if (sj > best_sj + 256) {
++                            best_sj = sj;
++                            best_j = j;
++                            best_fck = fck_j;
++                        }
++                    }
++                    if (best_j >= 0) {
++                        fprintf(stderr, "[batch] slot %d swapped live KV with idle slot %d (%d vs %d matched tokens)\n", s, best_j, best_sj, start);
++                        r.swap_kv_slots(s, best_j);
++                        cc.swap_ck_slots(s, best_j);
++                        std::swap(slots[s], slots[best_j]);
++                        r.bind_slot(s);
++                        start = best_sj;
++                        from_ck = best_fck;
 +                    }
 +                }
 +            }
++            const int slot_ck = cc.get_ck_pos(s);
 +            ConvCache::Pick pk;
 +            if (cc.on && !has_images) {
                  pk = cc.best(q.ids);
@@ -1019,7 +1179,16 @@ index ea4bc36..3b992d2 100644
 -                fprintf(stderr, "[convcache] %s: reading the prompt instead\n", cerr.c_str());
 -                start = 0;
 -                from_ck = false;
--            }
++            const bool same_conv = start > 0 && (slot_ck > 0 ? start >= slot_ck - 8 : st_s.fwd - start <= 512);
++            if (cc.on && st_s.dirty && !st_s.has_images && st_s.fwd >= cc.min_tokens && (pk.ent >= 0 || !same_conv)) {
++                const std::string protect = pk.path;
++                cc.park(r, st_s.tok, st_s.fwd, protect, s);
++                st_s.dirty = false;
++                if (pk.ent >= 0) {
++                    pk = cc.best(q.ids);
++                    if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
++                }
+             }
 -        } else if (from_ck) {
 -            cc.restore_checkpoint(r);
 -        }
@@ -1037,16 +1206,7 @@ index ea4bc36..3b992d2 100644
 -            if (!r.forward_chunk(tok.data(), done, T, err)) {
 -                failed = true;
 -                break;
-+            const bool same_conv = start > 0 && (slot_ck > 0 ? start >= slot_ck - 8 : st_s.fwd - start <= 512);
-+            if (cc.on && st_s.dirty && !st_s.has_images && st_s.fwd >= cc.min_tokens && (pk.ent >= 0 || !same_conv)) {
-+                const std::string protect = pk.path;
-+                cc.park(r, st_s.tok, st_s.fwd, protect, s);
-+                st_s.dirty = false;
-+                if (pk.ent >= 0) {
-+                    pk = cc.best(q.ids);
-+                    if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
-+                }
-             }
+-            }
 -            done += T;
 -            if (done < T0) r.prefetch_engram(tok.data(), done, std::min(r.Tc, T0 - done));
 -            const bool last = done == T0;
@@ -1054,6 +1214,16 @@ index ea4bc36..3b992d2 100644
 -            if (last) {
 -                r.head(T, T - 1);
 -                if (use_spec) df.snap_h(0);
+-            }
+-            HCK(hipStreamSynchronize(r.st));
+-            r.pflush();
+-            const double ms = (now_s() - t0) * 1000.0;
+-            proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
+-            fwd = done;
+-            if (last && !has_images) cc.checkpoint(r, T0);
+-            if (!last && in.stop.load()) {
+-                cancelled = true;
+-                break;
 +            if (pk.ent >= 0) {
 +                std::string cerr;
 +                if (cc.restore(r, pk, q.ids, cerr, s)) {
@@ -1067,50 +1237,6 @@ index ea4bc36..3b992d2 100644
 +                }
 +            } else if (from_ck) {
 +                cc.restore_checkpoint(r, s);
-             }
--            HCK(hipStreamSynchronize(r.st));
--            r.pflush();
--            const double ms = (now_s() - t0) * 1000.0;
--            proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
--            fwd = done;
--            if (last && !has_images) cc.checkpoint(r, T0);
--            if (!last && in.stop.load()) {
--                cancelled = true;
--                break;
-+            if (start == 0 || pk.ent >= 0) cc.set_ck_pos(s, -1);
-+            st_s.tok.assign(q.ids.begin(), q.ids.end());
-+            st_s.fwd = 0;
-+            st_s.has_images = has_images;
-+            if (start > 0) proto("RESUME %d", start);
-+            std::mt19937_64 rng(q.s.seed ? q.s.seed : std::random_device{}());
-+            const double t0 = has_images ? t_req : now_s();
-+            int done = start;
-+            bool cancelled = false, failed = false;
-+            r.prefetch_engram(st_s.tok.data(), done, std::min(r.Tc, T0 - done));
-+            while (done < T0) {
-+                int T = std::min(r.Tc, T0 - done);
-+                if (!r.forward_chunk(st_s.tok.data(), done, T, err)) {
-+                    failed = true;
-+                    break;
-+                }
-+                done += T;
-+                if (done < T0) r.prefetch_engram(st_s.tok.data(), done, std::min(r.Tc, T0 - done));
-+                const bool last = done == T0;
-+                if (done > start) st_s.dirty = true;
-+                if (last) {
-+                    r.head(T, T - 1);
-+                    if (use_spec && !q.is_batch) df.snap_h(0);
-+                }
-+                HCK(hipStreamSynchronize(r.st));
-+                r.pflush();
-+                const double ms = (now_s() - t0) * 1000.0;
-+                proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
-+                st_s.fwd = done;
-+                if (last && !has_images) cc.checkpoint(r, T0, s);
-+                if (!last && in.stop.load()) {
-+                    cancelled = true;
-+                    break;
-+                }
              }
 -        }
 -        if (failed) {
@@ -1139,6 +1265,61 @@ index ea4bc36..3b992d2 100644
 -            fwd = spec->run(tok, limit, max_ctx, EOS, EOT, [&](int t) { proto("T %d", t); return !in.stop.load(); }, fin, e2, made, &q.s, &rng);
 -            if (fin == "error") {
 -                proto("ERR spec: %s", e2.c_str());
++            if (start == 0 || pk.ent >= 0) cc.set_ck_pos(s, -1);
++            st_s.tok.assign(q.ids.begin(), q.ids.end());
++            st_s.fwd = 0;
++            st_s.has_images = has_images;
++            if (start > 0) proto("RESUME %d", start);
++            std::mt19937_64 rng(q.s.seed ? q.s.seed : std::random_device{}());
++            const double t0 = has_images ? t_req : now_s();
++            int done = start;
++            bool cancelled = false, failed = false;
++            // When other batch slots are actively decoding, interleave 8 decode steps between 1024-token prefill chunks
++            // so active streams keep flowing continuously instead of freezing during long prompt reads.
++            const bool init_interleave = q.is_batch && any_active();
++            if (!init_interleave) {
++                r.prefetch_engram(st_s.tok.data(), done, std::min(r.Tc, T0 - done));
++            }
++            while (done < T0) {
++                const bool interleave = q.is_batch && any_active();
++                const int chunk_lim = interleave ? std::min(r.Tc, 1024) : r.Tc;
++                int T = std::min(chunk_lim, T0 - done);
++                r.bind_slot(s);
++                if (!r.forward_chunk(st_s.tok.data(), done, T, err)) {
++                    failed = true;
++                    break;
++                }
++                done += T;
++                const bool last = done == T0;
++                if (!last && !(q.is_batch && any_active())) {
++                    r.prefetch_engram(st_s.tok.data(), done, std::min(r.Tc, T0 - done));
++                }
++                if (done > start) st_s.dirty = true;
++                if (last) {
++                    r.head(T, T - 1);
++                    if (use_spec && !q.is_batch) df.snap_h(0);
++                }
++                HCK(hipStreamSynchronize(r.st));
++                r.pflush();
++                const double ms = (now_s() - t0) * 1000.0;
++                proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
++                st_s.fwd = done;
++                if (last && !has_images) cc.checkpoint(r, T0, s);
++                if (!last && in.stop.load()) {
++                    cancelled = true;
++                    break;
++                }
++                if (!last && q.is_batch && any_active()) {
++                    for (int k = 0; k < 8 && any_active(); ++k) {
++                        if (in.stop.load()) {
++                            cancelled = true;
++                            break;
++                        }
++                        if (!run_batch_step()) return 1;
++                    }
++                    if (cancelled) break;
++                }
++            }
 +            r.vis = nullptr;
 +            vctx.release();
 +            if (failed) {
@@ -1261,21 +1442,10 @@ index ea4bc36..3b992d2 100644
 +                }
 +                if (in.stop.load()) {
 +                    finish = "cancel";
-+                    break;
-+                }
-+                if (made >= limit) break;
-+                int pos = (int)st_s.tok.size() - 1;
-+                if (!r.forward_chunk(st_s.tok.data(), pos, 1, err)) {
-+                    failed = true;
                      break;
                  }
 -                next = sample_host(hl.data(), V, q.s, tok, rng);
-+                st_s.fwd = pos + 1;
-+                st_s.dirty = true;
-+                r.head(1, 0);
-+                HCK(hipStreamSynchronize(r.st));
-+                r.pflush();
-             }
+-            }
 -            (void)first;
 -            first = false;
 -            tok.push_back(next);
@@ -1284,125 +1454,52 @@ index ea4bc36..3b992d2 100644
 -            if (next == EOS || next == EOT) {
 -                finish = "stop";
 -                break;
-+            if (failed) {
-+                proto("ERR forward: %s", err.c_str());
-+                return 1;
-             }
+-            }
 -            if (in.stop.load()) {
 -                finish = "cancel";
 -                break;
-+            if (nonfinite) finish = "nonfinite";
-+            if (!reuse || has_images || nonfinite) {
-+                st_s.fwd = 0;
-+                st_s.dirty = false;
-             }
+-            }
 -            if (made >= limit) break;
 -            int pos = (int)tok.size() - 1;
 -            if (!r.forward_chunk(tok.data(), pos, 1, err)) {
 -                failed = true;
 -                break;
-+            const double decode_ms = (now_s() - t1) * 1000.0;
-+            proto("DONE %d %d %.1f %.1f %s 0 0 %d", made, T0, prompt_ms, decode_ms, finish, start);
-+            continue;
-+        }
-+
-+        // ---- Active batch decode step: process BSTOPs, then step all active slots together in ONE forward pass ----
-+        int act_slots[8] = {};
-+        int act_pos[8] = {};
-+        const int32_t* act_toks[8] = {};
-+        int B = 0;
-+        for (int s = 0; s < eff_batch; ++s) {
-+            SlotState& st_s = slots[s];
-+            if (!st_s.active) continue;
-+            if (in.bstop_slot(s).exchange(false)) {
-+                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
-+                st_s.active = false;
-+                if (!reuse || st_s.has_images) {
-+                    st_s.fwd = 0;
-+                    st_s.dirty = false;
-+                }
-+                proto("BDONE %d %d cancel %.1f", s, st_s.made, dec_ms);
-+                continue;
-             }
+-            }
 -            fwd = pos + 1;
 -            r.head(1, 0);
 -            HCK(hipStreamSynchronize(r.st));
 -            r.pflush();
-+            const int pos = st_s.fwd;
-+            if (pos < 0 || pos >= (int)st_s.tok.size() || pos >= max_ctx - 1) {
-+                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
-+                st_s.active = false;
-+                if (!reuse || st_s.has_images) {
-+                    st_s.fwd = 0;
-+                    st_s.dirty = false;
++                if (made >= limit) break;
++                int pos = (int)st_s.tok.size() - 1;
++                if (!r.forward_chunk(st_s.tok.data(), pos, 1, err)) {
++                    failed = true;
++                    break;
 +                }
-+                proto("BDONE %d %d length %.1f", s, st_s.made, dec_ms);
-+                continue;
++                st_s.fwd = pos + 1;
++                st_s.dirty = true;
++                r.head(1, 0);
++                HCK(hipStreamSynchronize(r.st));
++                r.pflush();
 +            }
-+            act_slots[B] = s;
-+            act_pos[B] = pos;
-+            act_toks[B] = st_s.tok.data();
-+            ++B;
++            if (failed) {
++                proto("ERR forward: %s", err.c_str());
++                return 1;
++            }
++            if (nonfinite) finish = "nonfinite";
++            if (!reuse || has_images || nonfinite) {
++                st_s.fwd = 0;
++                st_s.dirty = false;
++            }
++            const double decode_ms = (now_s() - t1) * 1000.0;
++            proto("DONE %d %d %.1f %.1f %s 0 0 %d", made, T0, prompt_ms, decode_ms, finish, start);
++            continue;
          }
 -        if (failed) {
 -            proto("ERR forward: %s", err.c_str());
-+        if (B == 0) continue;
+-            return 1;
 +
-+        if (!r.forward_batch_decode(act_slots, act_pos, act_toks, B, err)) {
-+            proto("ERR forward_batch: %s", err.c_str());
-             return 1;
-         }
--        if (nonfinite) finish = "nonfinite";
--        if (!reuse || has_images) fwd = 0;
--        r.vis = nullptr;
--        const double decode_ms = (now_s() - t1) * 1000.0;
--        proto("DONE %d %d %.1f %.1f %s 0 0 %d", made, T0, prompt_ms, decode_ms, finish, start);
-+        HCK(hipMemcpyAsync(hl_batch.data(), r.logits, (size_t)B * V * 4, hipMemcpyDeviceToHost, r.st));
-+        HCK(hipStreamSynchronize(r.st));
-+        r.pflush();
-+
-+        for (int b = 0; b < B; ++b) {
-+            const int s = act_slots[b];
-+            SlotState& st_s = slots[s];
-+            st_s.fwd = act_pos[b] + 1;
-+            st_s.dirty = true;
-+            if (in.bstop_slot(s).exchange(false)) {
-+                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
-+                st_s.active = false;
-+                if (!reuse || st_s.has_images) {
-+                    st_s.fwd = 0;
-+                    st_s.dirty = false;
-+                }
-+                proto("BDONE %d %d cancel %.1f", s, st_s.made, dec_ms);
-+                continue;
-+            }
-+            float* lg = hl_batch.data() + (size_t)b * V;
-+            if (!finite_row(lg, V)) {
-+                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
-+                st_s.active = false;
-+                st_s.fwd = 0;
-+                st_s.dirty = false;
-+                proto("BDONE %d %d nonfinite %.1f", s, st_s.made, dec_ms);
-+                continue;
-+            }
-+            int next = sample_host(lg, V, st_s.s, st_s.tok, st_s.rng, st_s.pen_from);
-+            st_s.tok.push_back(next);
-+            ++st_s.made;
-+            proto("BT %d %d", s, next);
-+            const char* fin = nullptr;
-+            if (next == EOS || next == EOT) fin = "stop";
-+            else if (st_s.made >= st_s.limit) fin = "length";
-+            else if (in.bstop_slot(s).exchange(false)) fin = "cancel";
-+            if (fin) {
-+                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
-+                st_s.active = false;
-+                if (!reuse || st_s.has_images) {
-+                    st_s.fwd = 0;
-+                    st_s.dirty = false;
-+                }
-+                proto("BDONE %d %d %s %.1f", s, st_s.made, fin, dec_ms);
-+            }
-+        }
++        // ---- Active batch decode step: process BSTOPs, then step all active slots together in ONE forward pass ----
++        if (!run_batch_step()) return 1;
 +    }
 +    if (cc.on) {
 +        for (int s = 0; s < eff_batch; ++s) {
@@ -1410,7 +1507,12 @@ index ea4bc36..3b992d2 100644
 +                r.bind_slot(s);
 +                cc.park(r, slots[s].tok, slots[s].fwd, "", s);
 +            }
-+        }
+         }
+-        if (nonfinite) finish = "nonfinite";
+-        if (!reuse || has_images) fwd = 0;
+-        r.vis = nullptr;
+-        const double decode_ms = (now_s() - t1) * 1000.0;
+-        proto("DONE %d %d %.1f %.1f %s 0 0 %d", made, T0, prompt_ms, decode_ms, finish, start);
      }
 -    if (cc.on && dirty && fwd >= cc.min_tokens) cc.park(r, tok, fwd);
      HCK(hipDeviceSynchronize());
