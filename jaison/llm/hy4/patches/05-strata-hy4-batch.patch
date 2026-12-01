@@ -160,8 +160,263 @@ index de4fa5b..897f535 100644
      std::vector<CcEntry> ents_;
      std::string model_;
      uint64_t model_bytes_ = 0, swa_mask_ = 0;
+diff --git a/engine/src/hy4flash/run/hy4_dfly2.hip.h b/engine/src/hy4flash/run/hy4_dfly2.hip.h
+index 5133433..8a8193a 100644
+--- a/engine/src/hy4flash/run/hy4_dfly2.hip.h
++++ b/engine/src/hy4flash/run/hy4_dfly2.hip.h
+@@ -38,11 +38,12 @@ using SparseDist = std::vector<std::pair<int32_t, double>>;
+ 
+ // Exact normalized probability distribution from a full logits row [V] under SampleOpts + history penalties.
+ // Matches hy4_serve's sample_host bit-for-bit: penalties -> top-k (<=64) -> temp softmax -> min_p -> top_p -> renorm.
+-inline void compute_dist_full(const float* lg_in, int V, const SampleOpts& s, const std::vector<int32_t>& hist, SparseDist& out) {
++inline void compute_dist_full(const float* lg_in, int V, const SampleOpts& s, const std::vector<int32_t>& hist, SparseDist& out, int pen_from = -1) {
+     out.clear();
+     std::unordered_map<int32_t, int> count;
+     if (s.penalties() && s.last_n > 0) {
+         size_t from = hist.size() > (size_t)s.last_n ? hist.size() - (size_t)s.last_n : 0;
++        if (pen_from >= 0) from = std::max(from, std::min((size_t)pen_from, hist.size()));
+         for (size_t i = from; i < hist.size(); ++i) ++count[hist[i]];
+     }
+     auto adj = [&](int id) -> float {
+@@ -106,12 +107,13 @@ inline void compute_dist_full(const float* lg_in, int V, const SampleOpts& s, co
+ }
+ 
+ // Normalized draft distribution over a reduced candidate subset (ids[0..N-1], scores[0..N-1]).
+-inline void compute_dist_cand(const int32_t* ids, const float* scores, int N, const SampleOpts& s, const std::vector<int32_t>& hist, SparseDist& out) {
++inline void compute_dist_cand(const int32_t* ids, const float* scores, int N, const SampleOpts& s, const std::vector<int32_t>& hist, SparseDist& out, int pen_from = -1) {
+     out.clear();
+     if (N <= 0) return;
+     std::unordered_map<int32_t, int> count;
+     if (s.penalties() && s.last_n > 0) {
+         size_t from = hist.size() > (size_t)s.last_n ? hist.size() - (size_t)s.last_n : 0;
++        if (pen_from >= 0) from = std::max(from, std::min((size_t)pen_from, hist.size()));
+         for (size_t i = from; i < hist.size(); ++i) ++count[hist[i]];
+     }
+     const int K = std::min(std::min(std::max(1, s.top_k), 64), N);
+@@ -422,6 +424,7 @@ struct DFly2 {
+     float *H = nullptr, *Hf = nullptr, *F1 = nullptr, *F2 = nullptr, *F3 = nullptr, *F4 = nullptr, *Ec = nullptr, *Dn = nullptr, *G = nullptr, *U = nullptr, *d_conf = nullptr, *hprev_f = nullptr;
+     __half *Hf_h = nullptr, *hn = nullptr, *qr_h = nullptr, *qa_h = nullptr, *ctx_h = nullptr, *o_h = nullptr, *mlp_h = nullptr, *hcin = nullptr, *act = nullptr, *hc_h = nullptr;
+     __half* hprev_h = nullptr;
++    __half* slot_hprev_h[8] = {};  // per-slot h_{a-1} for batched DFly2 (8 * 6 KiB = 48 KiB)
+     int32_t *d_bids = nullptr, *d_chain = nullptr, *dlist = nullptr, *dnk = nullptr;
+     int32_t *h_bids = nullptr, *h_chain = nullptr;  // pinned
+     float* h_conf = nullptr;
+@@ -506,6 +509,7 @@ struct DFly2 {
+         act = al<__half>(HID);
+         hc_h = al<__half>(HID);
+         hprev_h = al<__half>(HID);
++        for (int s = 0; s < 8; ++s) slot_hprev_h[s] = al<__half>(HID);
+         d_bids = al<int32_t>(16);
+         d_chain = al<int32_t>(16);
+         lstride = r.index_topk + 8;
+@@ -574,6 +578,16 @@ struct DFly2 {
+     void snap_h(int row) {
+         HCK(hipMemcpyAsync(hprev_h, r.hfin + (size_t)row * HID, HID * sizeof(__half), hipMemcpyDeviceToDevice, st));
+     }
++    void snap_slot_h(int s, int row) {
++        if (!ok || s < 0 || s >= 8 || !slot_hprev_h[s]) return;
++        HCK(hipMemcpyAsync(slot_hprev_h[s], r.hfin + (size_t)row * HID, HID * sizeof(__half), hipMemcpyDeviceToDevice, st));
++    }
++    bool can_draft_slot(int s, int a, int K) const {
++        if (!ok || K < 1 || K > DFLY_KMAX || s < 0 || s >= r.num_kv_slots()) return false;
++        if (r.kv_slots.empty() || a + K + 1 > r.kv_slots[s].slots_sparse) return false;
++        if (r.slot_cap_pos[s] != a - 1) return false;
++        return true;
++    }
+ 
+     // can the block at anchor position a be drafted (a context list is needed for every layer above index_topk)
+     bool can_draft(int a, int K) const {
+@@ -1251,6 +1265,188 @@ struct DFly2 {
+         ++n_draft;
+         return true;
+     }
++
++    // Evaluate ONE hidden_correction + candidate-score row `row_idx` in [0, DFLY_BMAX) for batched DFly2.
++    float eval_row_host(int row_idx, int32_t prev_tok, int N, std::vector<float>& full_lg) {
++        const std::string pf = "model.dfly_layers.";
++        const TInfo& emb = r.ti("model.embed_tokens.weight");
++        const TInfo& lm = r.ti("lm_head.weight");
++        const void* lmw = r.tw("lm_head.weight");
++        h_chain[0] = prev_tok;
++        HCK(hipMemcpyAsync(d_prev_one, h_chain, 4, hipMemcpyHostToDevice, st));
++        embed_rows(st, emb.fmt, r.tw("model.embed_tokens.weight"), (int)emb.rows(), (int)emb.cols(), d_prev_one, Ec, 1);
++        hipLaunchKernelGGL(k_dfly_cat2, dim3(1), dim3(256), 0, st, (const float*)(Hf + (size_t)row_idx * HID), wf(pf + "hidden_correction.hidden_norm.weight"), (const float*)Ec,
++                           wf(pf + "hidden_correction.embed_norm.weight"), hcin, c.rms_eps);
++        if (lm_hc.d_jobs) {
++            linear_h_multi(st, lm_hc, hcin, 1);
++        } else {
++            r.lin(pf + "hidden_correction.gate_proj.weight", hcin, G, 1);
++            r.lin(pf + "hidden_correction.up_proj.weight", hcin, U, 1);
++        }
++        hipLaunchKernelGGL(k_swiglu_h, dim3((HID + 255) / 256), dim3(256), 0, st, (const float*)G, (const float*)U, act, (size_t)HID);
++        r.lin(pf + "hidden_correction.down_proj.weight", act, Dn, 1);
++        hipLaunchKernelGGL(k_dfly_corr, dim3(1), dim3(256), 0, st, (const float*)(Hf + (size_t)row_idx * HID), (const float*)Dn, wf(pf + "confidence_head.proj.weight"),
++                           wf(pf + "confidence_head.proj.bias"), hc_h, d_conf);
++        if (N > 0) {
++            hipLaunchKernelGGL(k_dfly_cand_score, dim3((N + 7) / 8), dim3(256), 0, st, (const uint8_t*)lmw, (const int32_t*)(d_cand + (size_t)row_idx * N), (const __half*)hc_h, d_cscore, N);
++            HCK(hipMemcpyAsync(h_cscore, d_cscore, (size_t)N * 4, hipMemcpyDeviceToHost, st));
++            HCK(hipMemcpyAsync(h_conf, d_conf, 4, hipMemcpyDeviceToHost, st));
++            HCK(hipStreamSynchronize(st));
++        } else {
++            linear_h(st, lm.fmt, lmw, (int)lm.rows(), (int)lm.cols(), hc_h, r.logits, 1);
++            full_lg.resize((size_t)c.vocab);
++            HCK(hipMemcpyAsync(full_lg.data(), r.logits, (size_t)c.vocab * 4, hipMemcpyDeviceToHost, st));
++            HCK(hipMemcpyAsync(h_conf, d_conf, 4, hipMemcpyDeviceToHost, st));
++            HCK(hipStreamSynchronize(st));
++        }
++        ++n_chain_evals;
++        return h_conf[0];
++    }
++
++    // Batched DFly2 drafting across B active slots in ONE 5-layer backbone pass (sum_{K_req[b] >= 1}(K_req[b] + 1) <= 8).
++    // Produces per-slot out_k[b] drafted tokens out_tok[b][1..out_k[b]] and (for probabilistic slots) exact SparseDist out_qdist[b][1..out_k[b]].
++    void draft_batch(const int* slots, const int* pos, const int32_t* xa, const int* K_req,
++                     const SampleOpts* const* samps, const std::vector<int32_t>* const* hists, const int* pen_froms, std::mt19937_64* const* rngs,
++                     int B, float conf_cut, int* out_k, int32_t out_tok[8][8], SparseDist out_qdist[8][8]) {
++        for (int b = 0; b < B; ++b) out_k[b] = 0;
++        if (!ok || B <= 0 || B > 8) return;
++        int dbase[8] = {};
++        int D_tot = 0;
++        for (int b = 0; b < B; ++b) {
++            if (K_req[b] >= 1 && can_draft_slot(slots[b], pos[b], K_req[b]) && D_tot + K_req[b] + 1 <= DFLY_BMAX) {
++                dbase[b] = D_tot;
++                D_tot += K_req[b] + 1;
++            } else {
++                dbase[b] = -1;
++            }
++        }
++        if (D_tot <= 0) return;
++
++        const double t0 = now_s();
++        const int V = c.vocab;
++        for (int b = 0; b < B; ++b) {
++            if (dbase[b] < 0) continue;
++            h_bids[dbase[b]] = xa[b];
++            for (int j = 1; j <= K_req[b]; ++j) h_bids[dbase[b] + j] = DFLY_MASK_ID;
++        }
++        HCK(hipMemcpyAsync(d_bids, h_bids, (size_t)D_tot * 4, hipMemcpyHostToDevice, st));
++        const std::string pf = "model.dfly_layers.";
++        const TInfo& emb = r.ti("model.embed_tokens.weight");
++        embed_rows(st, emb.fmt, r.tw("model.embed_tokens.weight"), (int)emb.rows(), (int)emb.cols(), d_bids, H, D_tot);
++        for (int b = 0; b < B; ++b) {
++            if (dbase[b] < 0) continue;
++            const int s = slots[b], off = dbase[b];
++            hipLaunchKernelGGL(k_dfly_h2f, dim3(1), dim3(256), 0, st, slot_hprev_h[s], hprev_f, HID);
++            hipLaunchKernelGGL(k_dfly_cat2, dim3(1), dim3(256), 0, st, (const float*)(H + (size_t)off * HID), wf(pf + "mtp_fusion.enorm.weight"),
++                               (const float*)hprev_f, wf(pf + "mtp_fusion.hnorm.weight"), hcin, c.rms_eps);
++            r.lin(pf + "mtp_fusion.eh_proj.weight", hcin, F1, 1);
++            hipLaunchKernelGGL(k_dfly_fuse, dim3(1), dim3(256), 0, st, H + (size_t)off * HID, wf(pf + "mtp_fusion.gate"), (const float*)F1);
++        }
++        r.sync_cur_slot();
++        for (int d = 0; d < 5; ++d) {
++            const int L = DFLY_LAYERS[d];
++            const std::string pa = pf + std::to_string(d) + ".self_attn";
++            const std::string pm = pf + std::to_string(d) + ".mlp";
++            hipLaunchKernelGGL(k_rms_rows, dim3(D_tot), dim3(256), 0, st, (const float*)H, wf(pf + std::to_string(d) + ".input_layernorm.weight"), (float*)nullptr, hn, HID, c.rms_eps);
++            const int daf = (lm_attn[d].d_jobs != nullptr) ? attn_fuse[d] : 0;
++            if (daf > 0) linear_h_multi(st, lm_attn[d], hn, D_tot);
++            else r.lin(pa + ".q_a_proj.weight", hn, F1, D_tot);
++            hipLaunchKernelGGL(k_rms_rows, dim3(D_tot), dim3(256), 0, st, (const float*)F1, wf(pa + ".q_a_layernorm.weight"), (float*)nullptr, qr_h, c.q_lora, c.rms_eps);
++            r.lin(pa + ".q_b_proj.weight", qr_h, F2, D_tot);
++            if (daf == 0) r.lin(pa + ".kv_a_proj_with_mqa.weight", hn, F3, D_tot);
++            const int kvfmt = r.ti(pa + ".kv_b_proj.weight").fmt;
++            const void* kvb_w = r.tw(pa + ".kv_b_proj.weight");
++            const float* kv_ln = wf(pa + ".kv_a_layernorm.weight");
++            const float* sink = wf(pa + ".learnable_sink_param");
++            if (daf < 3) r.lin(pa + ".linear_gate.weight", hn, F4, D_tot);
++            for (int b = 0; b < B; ++b) {
++                if (dbase[b] < 0) continue;
++                const int s = slots[b], off = dbase[b], m = K_req[b] + 1, a = pos[b];
++                const Runner::KvSlot& ks = r.kv_slots[s];
++                __half* dcache = ks.kcache[L];
++                mla_write_kv(st, F3 + (size_t)off * 576, kv_ln, dcache, ks.slots_sparse, m, a, 0, (float)c.theta_sparse, c.rms_eps, TreePos{}, r.kv_q8);
++                mla_prep_q_dec(st, kvfmt, kvb_w, F2 + (size_t)off * 8192, qa_h + (size_t)off * 32 * 576, m, 32, a, (float)c.theta_sparse);
++                MlaAttnArgs ma;
++                ma.M = m;
++                ma.NH = 32;
++                ma.p0 = a;
++                ma.cache_slots = ks.slots_sparse;
++                ma.kv_q8 = r.kv_q8;
++                if (r.slot_cap_list[s][d]) {
++                    hipLaunchKernelGGL(k_dfly_lists, dim3(m), dim3(256), 0, st, (const int32_t*)r.slot_dkeys[s][d], (const int32_t*)r.slot_dnkc[s][d], a, dlist, dnk, lstride);
++                    ma.mode = MLA_LIST;
++                    ma.keys = dlist;
++                    ma.nkeys = dnk;
++                    ma.kmax = lstride;
++                } else {
++                    ma.mode = MLA_CAUSAL;
++                }
++                r.ensure_mla_ws(mla_workspace_bytes(ma));
++                mla_attend(st, qa_h + (size_t)off * 32 * 576, dcache, sink, ctx_h + (size_t)off * 32 * 512, ma, r.mla_ws, r.mla_ws_bytes);
++            }
++            mla_vup_dec(st, kvfmt, kvb_w, ctx_h, F4, o_h, D_tot, 32);
++            r.lin(pa + ".o_proj.weight", o_h, F1, D_tot);
++            hipLaunchKernelGGL(k_dfly_rms_resid, dim3(D_tot), dim3(256), 0, st, (const float*)F1, wf(pa + ".post_proj_norm.weight"), H, c.rms_eps);
++            hipLaunchKernelGGL(k_rms_rows, dim3(D_tot), dim3(256), 0, st, (const float*)H, wf(pf + std::to_string(d) + ".post_attention_layernorm.weight"), (float*)nullptr, hn, HID, c.rms_eps);
++            if (mlp_fuse[d] == 2 && lm_mlp[d].d_jobs) linear_h_multi(st, lm_mlp[d], hn, D_tot);
++            else {
++                r.lin(pm + ".gate_proj.weight", hn, F1, D_tot);
++                r.lin(pm + ".up_proj.weight", hn, F2, D_tot);
++            }
++            const size_t n9 = (size_t)D_tot * 9216;
++            hipLaunchKernelGGL(k_swiglu_h, dim3((n9 + 255) / 256), dim3(256), 0, st, (const float*)F1, (const float*)F2, mlp_h, n9);
++            r.lin(pm + ".down_proj.weight", mlp_h, F3, D_tot);
++            hipLaunchKernelGGL(k_add_inplace, dim3(((size_t)D_tot * HID + 255) / 256), dim3(256), 0, st, H, (const float*)F3, (size_t)D_tot * HID);
++        }
++        hipLaunchKernelGGL(k_rms_rows, dim3(D_tot), dim3(256), 0, st, (const float*)H, wf(pf + "final_norm.weight"), Hf, Hf_h, HID, c.rms_eps);
++
++        const int N = std::min(rv > 0 ? rv : 256, 1024);
++        if (N > 0) {
++            const TInfo& lm = r.ti("lm_head.weight");
++            r.ensure_logits(D_tot);
++            linear_h(st, lm.fmt, r.tw("lm_head.weight"), (int)lm.rows(), (int)lm.cols(), Hf_h, r.logits, D_tot);
++            hipLaunchKernelGGL(k_dfly_topn, dim3(D_tot), dim3(1024), 0, st, (const float*)r.logits, V, N, d_cand);
++            HCK(hipMemcpyAsync(h_cand, d_cand, (size_t)D_tot * N * 4, hipMemcpyDeviceToHost, st));
++        }
++
++        std::vector<float> full_lg;
++        std::vector<int32_t> tmp_hist;
++        for (int b = 0; b < B; ++b) {
++            if (dbase[b] < 0) continue;
++            const SampleOpts* samp = samps[b];
++            const bool prob_mode = samp != nullptr && (!samp->greedy() || samp->penalties());
++            int32_t prev = xa[b];
++            if (prob_mode && samp->penalties() && hists[b]) tmp_hist = *hists[b];
++            for (int j = 1; j <= K_req[b]; ++j) {
++                const int row_idx = dbase[b] + j;
++                const float cf = eval_row_host(row_idx, prev, N, full_lg);
++                if (conf_cut > 0.f && cf < conf_cut) break;
++                int32_t y_tok = 0;
++                if (!prob_mode) {
++                    const int32_t* cids = h_cand + (size_t)row_idx * N;
++                    float best_s = -3e38f;
++                    int32_t best_id = 0;
++                    for (int i = 0; i < N; ++i) {
++                        const float sc = h_cscore[i];
++                        const int32_t id = cids[i];
++                        if (sc > best_s || (sc == best_s && id < best_id)) { best_s = sc; best_id = id; }
++                    }
++                    y_tok = best_id;
++                } else {
++                    const std::vector<int32_t>& huse = (samp->penalties() && hists[b]) ? tmp_hist : *hists[b];
++                    compute_dist_cand(h_cand + (size_t)row_idx * N, h_cscore, N, *samp, huse, out_qdist[b][j], pen_froms[b]);
++                    if (out_qdist[b][j].empty()) break;
++                    y_tok = sample_from_dist(out_qdist[b][j], *rngs[b]);
++                    if (samp->penalties() && hists[b]) tmp_hist.push_back(y_tok);
++                }
++                out_tok[b][j] = y_tok;
++                out_k[b] = j;
++                prev = y_tok;
++            }
++        }
++        t_draft += now_s() - t0;
++        ++n_draft;
++    }
+ };
+ 
+ }  // namespace hy4
 diff --git a/engine/src/hy4flash/run/hy4_graph.hip.h b/engine/src/hy4flash/run/hy4_graph.hip.h
-index bccfcaa..ff800f9 100644
+index bccfcaa..dd043c1 100644
 --- a/engine/src/hy4flash/run/hy4_graph.hip.h
 +++ b/engine/src/hy4flash/run/hy4_graph.hip.h
 @@ -173,6 +173,168 @@ public:
@@ -333,7 +588,67 @@ index bccfcaa..ff800f9 100644
      int mla_ws_gen = 0;
      uint64_t kv_gen = 0;
      void ensure_logits(int rows) {
-@@ -1226,12 +1388,14 @@ public:
+@@ -236,6 +398,12 @@ public:
+     int32_t *dkeys[5] = {}, *dnkc[5] = {};  // [16][index_topk], [16]
+     int cap_p0 = -1, cap_rows = 0;
+     bool cap_list[5] = {};
++    // Per-slot DFly2 key-list snapshots for batched speculative decoding (1 row per slot per DFly2 target layer: ~320 KiB total)
++    int32_t *slot_dkeys[8][5] = {};
++    int32_t *slot_dnkc[8][5] = {};
++    bool slot_cap_list[8][5] = {};
++    int slot_cap_pos[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
++    bool batch_cap_list[5][8] = {};
+     static int dfly_slot(int il) { return il == 25 ? 0 : il == 29 ? 1 : il == 33 ? 2 : il == 37 ? 3 : il == 41 ? 4 : -1; }
+     void dfly_capture_alloc() {
+         for (int d = 0; d < 5; ++d) {
+@@ -244,8 +412,46 @@ public:
+                 dnkc[d] = dalloc<int32_t>(16);
+             }
+         }
++        for (int s = 0; s < 8; ++s) {
++            for (int d = 0; d < 5; ++d) {
++                if (!slot_dkeys[s][d]) {
++                    slot_dkeys[s][d] = dalloc<int32_t>((size_t)(index_topk + 8));
++                    slot_dnkc[s][d] = dalloc<int32_t>(1);
++                }
++            }
++        }
+         dfly_cap = true;
+     }
++    void clear_slot_dfly_cap(int s) {
++        if (s < 0 || s >= 8) return;
++        slot_cap_pos[s] = -1;
++        for (int d = 0; d < 5; ++d) slot_cap_list[s][d] = false;
++    }
++    void save_slot_dfly_cap_from_prefill(int s, int pos) {
++        if (!dfly_cap || s < 0 || s >= 8 || cap_p0 < 0) { clear_slot_dfly_cap(s); return; }
++        const int row = pos - cap_p0;
++        if (row < 0 || row >= cap_rows) { clear_slot_dfly_cap(s); return; }
++        for (int d = 0; d < 5; ++d) {
++            slot_cap_list[s][d] = cap_list[d];
++            if (cap_list[d]) {
++                HCK(hipMemcpyAsync(slot_dkeys[s][d], dkeys[d] + (size_t)row * index_topk, (size_t)index_topk * 4, hipMemcpyDeviceToDevice, st));
++                HCK(hipMemcpyAsync(slot_dnkc[s][d], dnkc[d] + row, 4, hipMemcpyDeviceToDevice, st));
++            }
++        }
++        slot_cap_pos[s] = pos;
++    }
++    void save_slot_dfly_cap_from_batch(int s, int pos, int row_in_batch, int b_idx) {
++        if (!dfly_cap || s < 0 || s >= 8 || row_in_batch < 0 || row_in_batch >= 16 || b_idx < 0 || b_idx >= 8) { clear_slot_dfly_cap(s); return; }
++        for (int d = 0; d < 5; ++d) {
++            const bool ul = batch_cap_list[d][b_idx];
++            slot_cap_list[s][d] = ul;
++            if (ul) {
++                HCK(hipMemcpyAsync(slot_dkeys[s][d], dkeys[d] + (size_t)row_in_batch * index_topk, (size_t)index_topk * 4, hipMemcpyDeviceToDevice, st));
++                HCK(hipMemcpyAsync(slot_dnkc[s][d], dnkc[d] + row_in_batch, 4, hipMemcpyDeviceToDevice, st));
++            }
++        }
++        slot_cap_pos[s] = pos;
++    }
+     void dfly_capture(int il, int p0, int T, bool use_list) {
+         const int d = dfly_slot(il);
+         if (d < 0) return;
+@@ -1226,12 +1432,14 @@ public:
      ~Runner() {
          cg_clear();
          destroy_peer_runs();
@@ -348,7 +663,7 @@ index bccfcaa..ff800f9 100644
          if (h_experts) { (void)hipHostFree(h_experts); h_experts = nullptr; }
          if (h_hyb_pack) { (void)hipHostFree(h_hyb_pack); h_hyb_pack = nullptr; }
      }
-@@ -3406,7 +3570,7 @@ public:
+@@ -3406,7 +3614,7 @@ public:
  #ifdef STRATA_HY4_DISTRIBUTED
          cg_remote_hyb = (remote_experts != nullptr && hyb);
  #endif
@@ -357,12 +672,12 @@ index bccfcaa..ff800f9 100644
              return forward_chunk_graph(tok_all, p0, T, err, tree);
  #endif
          HCK(hipMemcpyAsync(d_ids, is_tree ? tree->tok : (tok_all + p0), (size_t)T * 4, hipMemcpyHostToDevice, st));
-@@ -3465,6 +3629,186 @@ public:
+@@ -3465,6 +3673,227 @@ public:
          p_eng = p_attn_swa = p_attn_sp = p_mlp0 = p_moe = 0;
      }
  
-+    // ---- Multi-slot continuous batching decode (1 <= B <= 8 independent sequences in one trunk + 4-GPU MoE pass) ----
-+    bool engram_prep_batch(const int32_t* const* tok_all, const int* pos, int B, std::string& err) {
++    // ---- Multi-slot continuous batching decode & speculative verify (sum(m_per) <= 8 across B <= 8 slots in ONE trunk + 4-GPU MoE pass) ----
++    bool engram_prep_batch(const int32_t* const* tok_all, const int* pos, const int* m_per, int B, int M_tot, std::string& err) {
 +        if (!engram_ready) return true;
 +        double t0 = now_s();
 +        if (ep_rest) {
@@ -379,12 +694,15 @@ index bccfcaa..ff800f9 100644
 +        ep_next ^= 1;
 +        e->staged = false;
 +        e->tree = TreeSpec{};
-+        const size_t per = (size_t)B * 16;
++        const size_t per = (size_t)M_tot * 16;
 +        std::vector<uint64_t> ids(4 * per);
 +        for (int mo = 0; mo < 4; ++mo) {
 +            uint8_t* vbase = e->valid + (size_t)mo * Tc * 16;
++            int off = 0;
 +            for (int b = 0; b < B; ++b) {
-+                engram_hash(emeta, mo, tok_all[b], pos[b], pos[b] + 1, ids.data() + ((size_t)mo * B + b) * 16, vbase + (size_t)b * 16);
++                const int m = m_per[b];
++                engram_hash(emeta, mo, tok_all[b], pos[b], pos[b] + m, ids.data() + ((size_t)mo * M_tot + off) * 16, vbase + (size_t)off * 16);
++                off += m;
 +            }
 +        }
 +        std::vector<uint8_t> tmp(4 * per * 100);
@@ -399,80 +717,97 @@ index bccfcaa..ff800f9 100644
 +        return true;
 +    }
 +
-+    void attention_layer_batch(int il, const int* slots, const int* pos, int B) {
++    void attention_layer_batch_verify(int il, const int* slots, const int* pos, const int* m_per, const int* base, int B, int M_tot) {
 +        const std::string pa = L(il) + ".self_attn";
 +        const int NH = heads(il);
 +        const bool swa = c.is_swa[il];
 +        const float* hfn = (const float*)tw(L(il) + ".hc_attn_layer.hc_pre.hc_fn");
 +        const float* hsc = (const float*)tw(L(il) + ".hc_attn_layer.hc_pre.hc_scale");
 +        const float* hbs = (const float*)tw(L(il) + ".hc_attn_layer.hc_pre.hc_base");
-+        { PS _q(this, "hc_mix"); hc_pre(x, hfn, hsc, hbs, (const float*)tw(L(il) + ".input_layernorm.weight"), 8, B, cur_h, (float*)nullptr); }
-+        const bool fused_attn = lm_ok_m(B) && il < (int)lm_attn.size() && lm_attn[il].d_jobs != nullptr;
++        { PS _q(this, "hc_mix"); hc_pre(x, hfn, hsc, hbs, (const float*)tw(L(il) + ".input_layernorm.weight"), 8, M_tot, cur_h, (float*)nullptr); }
++        const bool fused_attn = lm_ok_m(M_tot) && il < (int)lm_attn.size() && lm_attn[il].d_jobs != nullptr;
 +        const float* kv_a_out = fused_attn ? (F1 + 8192) : F1;
 +        if (fused_attn) {
-+            { PS _q(this, "lin attn_qkvg_multi"); linear_h_multi(st, lm_attn[il], cur_h, B); }
-+            { PS _q(this, "q_a_rms"); hipLaunchKernelGGL(k_rms_rows, dim3(B), dim3(256), 0, st, F1, (const float*)tw(pa + ".q_a_layernorm.weight"), (float*)nullptr, qr_h, c.q_lora, c.rms_eps); }
-+            lin(pa + ".q_b_proj.weight", qr_h, F2, B);  // [B][NH*256]
++            { PS _q(this, "lin attn_qkvg_multi"); linear_h_multi(st, lm_attn[il], cur_h, M_tot); }
++            { PS _q(this, "q_a_rms"); hipLaunchKernelGGL(k_rms_rows, dim3(M_tot), dim3(256), 0, st, F1, (const float*)tw(pa + ".q_a_layernorm.weight"), (float*)nullptr, qr_h, c.q_lora, c.rms_eps); }
++            lin(pa + ".q_b_proj.weight", qr_h, F2, M_tot);  // [M_tot][NH*256]
 +        } else {
-+            lin(pa + ".q_a_proj.weight", cur_h, F1, B);  // [B][1024]
-+            { PS _q(this, "q_a_rms"); hipLaunchKernelGGL(k_rms_rows, dim3(B), dim3(256), 0, st, F1, (const float*)tw(pa + ".q_a_layernorm.weight"), (float*)nullptr, qr_h, c.q_lora, c.rms_eps); }
-+            lin(pa + ".q_b_proj.weight", qr_h, F2, B);  // [B][NH*256]
-+            lin(pa + ".kv_a_proj_with_mqa.weight", cur_h, F1, B);  // [B][576]
-+            lin(pa + ".linear_gate.weight", cur_h, F3_dec, B);  // [B][NH*256] in non-aliasing F3_dec
++            lin(pa + ".q_a_proj.weight", cur_h, F1, M_tot);  // [M_tot][1024]
++            { PS _q(this, "q_a_rms"); hipLaunchKernelGGL(k_rms_rows, dim3(M_tot), dim3(256), 0, st, F1, (const float*)tw(pa + ".q_a_layernorm.weight"), (float*)nullptr, qr_h, c.q_lora, c.rms_eps); }
++            lin(pa + ".q_b_proj.weight", qr_h, F2, M_tot);  // [M_tot][NH*256]
++            lin(pa + ".kv_a_proj_with_mqa.weight", cur_h, F1, M_tot);  // [M_tot][576]
++            lin(pa + ".linear_gate.weight", cur_h, F3_dec, M_tot);  // [M_tot][NH*256] in non-aliasing F3_dec
 +        }
 +        const int kvfmt = ti(pa + ".kv_b_proj.weight").fmt;
 +        const void* kvb_w = tw(pa + ".kv_b_proj.weight");
 +        const float* kv_ln = (const float*)tw(pa + ".kv_a_layernorm.weight");
 +        const float th = (float)theta(il);
-+        // Consume kv_a_out (in F1) and q_b (in F2) for ALL B rows before touching score (aliases F1) or ctx_ws (aliases F2).
++        // Consume kv_a_out (in F1) and q_b (in F2) for ALL M_tot rows before touching score (aliases F1) or ctx_ws (aliases F2).
 +        for (int b = 0; b < B; ++b) {
 +            const KvSlot& ks = kv_slots[slots[b]];
 +            const int cslots = swa ? ring : ks.slots_sparse;
-+            mla_write_kv(st, kv_a_out + (size_t)b * 576, kv_ln, ks.kcache[il], cslots, 1, pos[b], swa ? ring : 0, th, c.rms_eps, TreePos{}, kv_q8);
-+            mla_prep_q_dec(st, kvfmt, kvb_w, F2 + (size_t)b * NH * 256, qa_h + (size_t)b * NH * 576, 1, NH, pos[b], th, TreePos{});
++            const int off = base[b], m = m_per[b];
++            mla_write_kv(st, kv_a_out + (size_t)off * 576, kv_ln, ks.kcache[il], cslots, m, pos[b], swa ? ring : 0, th, c.rms_eps, TreePos{}, kv_q8);
++            mla_prep_q_dec(st, kvfmt, kvb_w, F2 + (size_t)off * NH * 256, qa_h + (size_t)off * NH * 576, m, NH, pos[b], th, TreePos{});
 +        }
 +        bool use_list[8] = {};
 +        if (!swa && index_on) {
 +            const std::string p = L(il) + ".self_attn.compressed_indexer";
-+            lin(p + ".token_key_projection.weight", cur_h, ik_f, B);
-+            hipLaunchKernelGGL(k_rms_rows, dim3(B), dim3(128), 0, st, ik_f, (const float*)tw(p + ".token_key_norm.weight"), (float*)nullptr, ik_h, 128, c.rms_eps);
-+            lin(p + ".key_value_projection.weight", ik_h, iv_f, B);
-+            lin(p + ".key_gate_projection.weight", ik_h, ig_f, B);
++            lin(p + ".token_key_projection.weight", cur_h, ik_f, M_tot);
++            hipLaunchKernelGGL(k_rms_rows, dim3(M_tot), dim3(128), 0, st, ik_f, (const float*)tw(p + ".token_key_norm.weight"), (float*)nullptr, ik_h, 128, c.rms_eps);
++            lin(p + ".key_value_projection.weight", ik_h, iv_f, M_tot);
++            lin(p + ".key_gate_projection.weight", ik_h, ig_f, M_tot);
 +            bool any_list = false;
 +            for (int b = 0; b < B; ++b) {
-+                if (pos[b] + 1 > index_topk) {
++                if (pos[b] + m_per[b] > index_topk) {
 +                    use_list[b] = true;
 +                    any_list = true;
 +                }
 +            }
 +            if (any_list) {
-+                lin(p + ".query_projection.weight", qr_h, iq_f, B);
-+                lin(p + ".head_weight_projection.weight", cur_h, hw_f, B);
++                lin(p + ".query_projection.weight", qr_h, iq_f, M_tot);
++                lin(p + ".head_weight_projection.weight", cur_h, hw_f, M_tot);
 +            }
 +            const float* ape = (const float*)tw(p + ".intra_group_ape");
 +            const float* knw = (const float*)tw(p + ".key_norm.weight");
 +            const int n_top = index_topk / c.kpool - 1;
 +            for (int b = 0; b < B; ++b) {
 +                const KvSlot& ks = kv_slots[slots[b]];
-+                hipLaunchKernelGGL(idx::k_idx_store, dim3(1), dim3(128), 0, st, iv_f + (size_t)b * 128, ig_f + (size_t)b * 128, ks.ivg[il], pos[b], (const int*)nullptr);
-+                if ((pos[b] & 3) == 3) {
-+                    hipLaunchKernelGGL(idx::k_idx_pool, dim3(1), dim3(128), 0, st, ks.ivg[il], ape, knw, ks.pooled[il], pos[b] / 4, th, c.rms_eps, (const int*)nullptr, 0);
++                const int off = base[b], m = m_per[b];
++                hipLaunchKernelGGL(idx::k_idx_store, dim3(m), dim3(128), 0, st, iv_f + (size_t)off * 128, ig_f + (size_t)off * 128, ks.ivg[il], pos[b], (const int*)nullptr);
++                const int g_lo = pos[b] / 4, g_hi = (pos[b] + m) / 4 - 1;
++                if (g_hi >= g_lo) {
++                    hipLaunchKernelGGL(idx::k_idx_pool, dim3(g_hi - g_lo + 1), dim3(128), 0, st, ks.ivg[il], ape, knw, ks.pooled[il], g_lo, th, c.rms_eps, (const int*)nullptr, 0);
 +                }
 +                if (use_list[b]) {
-+                    hipLaunchKernelGGL(idx::k_idx_q_rope, dim3(1, 16), dim3(128), 0, st, iq_f + (size_t)b * 2048, iq_h + (size_t)b * 2048, pos[b], th, (const int*)nullptr);
-+                    int G = std::max(1, (pos[b] + 1) / 4);
++                    hipLaunchKernelGGL(idx::k_idx_q_rope, dim3(m, 16), dim3(128), 0, st, iq_f + (size_t)off * 2048, iq_h + (size_t)off * 2048, pos[b], th, (const int*)nullptr);
++                    int G = std::max(1, (pos[b] + m) / 4);
 +                    int sg = (G + 63) / 64;
-+                    hipLaunchKernelGGL(idx::k_idx_score, dim3(sg, 1), dim3(64), 0, st, iq_h + (size_t)b * 2048, hw_f + (size_t)b * 16, ks.pooled[il], score, pos[b], G, (int)ldS,
++                    hipLaunchKernelGGL(idx::k_idx_score, dim3(sg, m), dim3(64), 0, st, iq_h + (size_t)off * 2048, hw_f + (size_t)off * 16, ks.pooled[il], score, pos[b], G, (int)ldS,
 +                                       1.0f / sqrtf((float)(128 * 16)), (const int*)nullptr, (const int*)nullptr);
-+                    hipLaunchKernelGGL(idx::k_idx_select, dim3(1), dim3(256), 0, st, score, (int)ldS, pos[b], n_top, index_topk, keys + (size_t)b * index_topk, nkeys + b, (const int*)nullptr);
++                    hipLaunchKernelGGL(idx::k_idx_select, dim3(m), dim3(256), 0, st, score, (int)ldS, pos[b], n_top, index_topk, keys + (size_t)off * index_topk, nkeys + off, (const int*)nullptr);
++                }
++            }
++        }
++        if (dfly_cap && !swa) {
++            const int d = dfly_slot(il);
++            if (d >= 0) {
++                for (int b = 0; b < B; ++b) {
++                    batch_cap_list[d][b] = use_list[b];
++                    if (use_list[b]) {
++                        const int off = base[b], m = m_per[b];
++                        HCK(hipMemcpyAsync(dkeys[d] + (size_t)off * index_topk, keys + (size_t)off * index_topk, (size_t)m * index_topk * 4, hipMemcpyDeviceToDevice, st));
++                        HCK(hipMemcpyAsync(dnkc[d] + off, nkeys + off, (size_t)m * 4, hipMemcpyDeviceToDevice, st));
++                    }
 +                }
 +            }
 +        }
 +        const float* sinks = (const float*)tw(pa + ".learnable_sink_param");
 +        for (int b = 0; b < B; ++b) {
 +            const KvSlot& ks = kv_slots[slots[b]];
++            const int off = base[b], m = m_per[b];
 +            MlaAttnArgs a;
-+            a.M = 1;
++            a.M = m;
 +            a.NH = NH;
 +            a.p0 = pos[b];
 +            a.mode = swa ? MLA_WINDOW : (use_list[b] ? MLA_LIST : MLA_CAUSAL);
@@ -481,21 +816,35 @@ index bccfcaa..ff800f9 100644
 +            a.cache_slots = swa ? ring : ks.slots_sparse;
 +            a.kv_q8 = kv_q8;
 +            if (use_list[b]) {
-+                a.keys = keys + (size_t)b * index_topk;
-+                a.nkeys = nkeys + b;
++                a.keys = keys + (size_t)off * index_topk;
++                a.nkeys = nkeys + off;
 +                a.kmax = index_topk;
 +            }
 +            ensure_mla_ws(mla_workspace_bytes(a));
-+            mla_attend(st, qa_h + (size_t)b * NH * 576, ks.kcache[il], sinks, (__half*)ctx_ws + (size_t)b * NH * 512, a, mla_ws, mla_ws_bytes);
++            mla_attend(st, qa_h + (size_t)off * NH * 576, ks.kcache[il], sinks, (__half*)ctx_ws + (size_t)off * NH * 512, a, mla_ws, mla_ws_bytes);
 +        }
-+        { PS _q(this, "mla_vup"); mla_vup_dec(st, kvfmt, kvb_w, (const __half*)ctx_ws, F3_dec, o_h, B, NH); }
-+        lin(pa + ".o_proj.weight", o_h, F1, B);  // [B][3072]
-+        { PS _q(this, "o_norm_post"); hipLaunchKernelGGL(k_add_rms_post, dim3(B), dim3(256), 0, st, F1, (const float*)nullptr, (const float*)tw(pa + ".post_proj_norm.weight"), x, post, c.rms_eps); }
++        { PS _q(this, "mla_vup"); mla_vup_dec(st, kvfmt, kvb_w, (const __half*)ctx_ws, F3_dec, o_h, M_tot, NH); }
++        lin(pa + ".o_proj.weight", o_h, F1, M_tot);  // [M_tot][3072]
++        { PS _q(this, "o_norm_post"); hipLaunchKernelGGL(k_add_rms_post, dim3(M_tot), dim3(256), 0, st, F1, (const float*)nullptr, (const float*)tw(pa + ".post_proj_norm.weight"), x, post, c.rms_eps); }
 +    }
 +
-+    bool forward_batch_decode(const int* slots, const int* pos, const int32_t* const* tok_all, int B, std::string& err) {
++    bool forward_batch_verify(const int* slots, const int* pos, const int* m_per, const int32_t* const* tok_all, int B, std::string& err) {
 +        if (B <= 0 || B > 8) {
 +            err = "batch size out of range";
++            return false;
++        }
++        int base[8] = {};
++        int M_tot = 0;
++        for (int b = 0; b < B; ++b) {
++            if (m_per[b] <= 0 || m_per[b] > 8) {
++                err = "invalid per-slot verify width";
++                return false;
++            }
++            base[b] = M_tot;
++            M_tot += m_per[b];
++        }
++        if (M_tot <= 0 || M_tot > 8) {
++            err = "total batch verify tokens > 8";
 +            return false;
 +        }
 +        sync_cur_slot();
@@ -505,10 +854,10 @@ index bccfcaa..ff800f9 100644
 +                err = "invalid batch slot";
 +                return false;
 +            }
-+            if (!kv_slots[s].kv_is_host && pos[b] + 16 > kv_slots[s].kv_alloc_pos) {
++            if (!kv_slots[s].kv_is_host && pos[b] + m_per[b] + 16 > kv_slots[s].kv_alloc_pos) {
 +                const int prev = cur_slot;
 +                bind_slot(s);
-+                if (!kv_ensure(pos[b] + 16)) {
++                if (!kv_ensure(pos[b] + m_per[b] + 16)) {
 +                    err = "batch slot exceeded context";
 +                    return false;
 +                }
@@ -517,28 +866,35 @@ index bccfcaa..ff800f9 100644
 +            }
 +        }
 +        if (vcache_nslots > 0) {
-+            vcache_decay_step(B);
++            vcache_decay_step(M_tot);
 +            vcache_poll_commit();
 +        }
 +        int32_t h_b_ids[8] = {};
-+        for (int b = 0; b < B; ++b) h_b_ids[b] = tok_all[b][pos[b]];
-+        HCK(hipMemcpyAsync(d_ids, h_b_ids, (size_t)B * 4, hipMemcpyHostToDevice, st));
-+        hipLaunchKernelGGL(k_embed_hc, dim3(B), dim3(256), 0, st, (const uint8_t*)tw("model.embed_tokens.weight"), d_ids, x, B);
++        for (int b = 0; b < B; ++b) {
++            for (int j = 0; j < m_per[b]; ++j) h_b_ids[base[b] + j] = tok_all[b][pos[b] + j];
++        }
++        HCK(hipMemcpyAsync(d_ids, h_b_ids, (size_t)M_tot * 4, hipMemcpyHostToDevice, st));
++        hipLaunchKernelGGL(k_embed_hc, dim3(M_tot), dim3(256), 0, st, (const uint8_t*)tw("model.embed_tokens.weight"), d_ids, x, M_tot);
 +        if (engram_ready) {
-+            if (!engram_prep_batch(tok_all, pos, B, err)) return false;
++            if (!engram_prep_batch(tok_all, pos, m_per, B, M_tot, err)) return false;
 +        }
 +        for (int il = 0; il < c.n_layers; ++il) {
 +            int mo = -1;
 +            for (int j = 0; j < 4; ++j)
 +                if (emeta.layers[j] == il) mo = j;
 +            if (mo >= 0 && engram_ready) {
-+                { PS _q(this, "engram_layer"); engram_layer(mo, il, B); }
++                { PS _q(this, "engram_layer"); engram_layer(mo, il, M_tot); }
 +            }
-+            attention_layer_batch(il, slots, pos, B);
-+            mlp_layer(il, B);
++            attention_layer_batch_verify(il, slots, pos, m_per, base, B, M_tot);
++            mlp_layer(il, M_tot);
 +        }
-+        head(B, 0);
++        head(M_tot, 0);
 +        return true;
++    }
++
++    bool forward_batch_decode(const int* slots, const int* pos, const int32_t* const* tok_all, int B, std::string& err) {
++        int m_one[8] = {1, 1, 1, 1, 1, 1, 1, 1};
++        return forward_batch_verify(slots, pos, m_one, tok_all, B, err);
 +    }
 +
      // logits of chunk positions [first, T) into d logits [(T-first)][V]; h_final dumped if dump
@@ -573,7 +929,7 @@ index d4ff3d8..6dc7b82 100644
          so.draft = draft;
          so.dfly_override = dfly_override;
 diff --git a/engine/src/hy4flash/run/hy4_serve.hip.h b/engine/src/hy4flash/run/hy4_serve.hip.h
-index ea4bc36..f995f92 100644
+index ea4bc36..782d84f 100644
 --- a/engine/src/hy4flash/run/hy4_serve.hip.h
 +++ b/engine/src/hy4flash/run/hy4_serve.hip.h
 @@ -50,6 +50,7 @@ struct ServeOpts {
@@ -745,7 +1101,7 @@ index ea4bc36..f995f92 100644
          std::unordered_map<int32_t, int> count;
          for (size_t i = from; i < hist.size(); ++i) ++count[hist[i]];
          for (auto& kv : count) {
-@@ -342,11 +394,24 @@ inline int hy4_serve_main(const ServeOpts& o) {
+@@ -342,11 +394,31 @@ inline int hy4_serve_main(const ServeOpts& o) {
  #ifdef STRATA_HY4_DISTRIBUTED
      if (o.remote_experts) o.remote_experts->start(r.Tc);
  #endif
@@ -757,7 +1113,7 @@ index ea4bc36..f995f92 100644
 -    std::vector<float> hl((size_t)V);
 +    struct SlotState {
 +        std::vector<int32_t> tok;
-+        int fwd = 0;            // positions whose KV is resident (tok[0, fwd) went through forward_chunk / forward_batch_decode)
++        int fwd = 0;            // positions whose KV is resident (tok[0, fwd) went through forward_chunk / forward_batch_verify)
 +        bool dirty = false;
 +        bool has_images = false;
 +        bool active = false;
@@ -767,14 +1123,21 @@ index ea4bc36..f995f92 100644
 +        SampleOpts s;
 +        std::mt19937_64 rng;
 +        double t_decode = 0.0;
++        uint64_t drafts_offered = 0;
++        uint64_t drafts_accepted = 0;
 +    };
 +    std::vector<SlotState> slots((size_t)eff_batch);
 +    for (int s = 0; s < eff_batch; ++s) slots[s].tok.reserve((size_t)max_ctx + 16);  // stable host buffer for Engram prefetch
-+    std::vector<float> hl_batch((size_t)eff_batch * V);
++    std::vector<float> hl_batch((size_t)std::max(8, eff_batch) * V);
++    const bool batch_draft_on = use_spec && eff_batch > 1 && (!getenv("HY4_BATCH_DRAFT") || atoi(getenv("HY4_BATCH_DRAFT")) != 0);
++    const float batch_draft_cut = getenv("HY4_BATCH_DRAFT_CUT") ? (float)atof(getenv("HY4_BATCH_DRAFT_CUT")) : 0.20f;
++    if (batch_draft_on) {
++        fprintf(stderr, "[batch] batched DFly2 drafting enabled (B=1..4 -> M<=8 verify tiles, conf_cut=%.2f)\n", batch_draft_cut);
++    }
      size_t f2 = 0, t2 = 0;
      HCK(hipMemGetInfo(&f2, &t2));
      std::string base = o.model;
-@@ -363,253 +428,528 @@ inline int hy4_serve_main(const ServeOpts& o) {
+@@ -363,253 +435,667 @@ inline int hy4_serve_main(const ServeOpts& o) {
          else fprintf(stderr, "[vision] disabled: %s\n", verr.c_str());
      }
      ConvCache cc;
@@ -851,7 +1214,15 @@ index ea4bc36..f995f92 100644
 -        if (!parse_gen(line, q, perr)) {
 -            proto("ERR %s", perr.c_str());
 -            continue;
--        }
++    auto emit_bdone = [&](int s, const char* fin) {
++        SlotState& st_s = slots[s];
++        const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
++        if (st_s.drafts_offered > 0) {
++            proto("BDONE %d %d %s %.1f drafts=%llu:%llu", s, st_s.made, fin, dec_ms,
++                  (unsigned long long)st_s.drafts_offered, (unsigned long long)st_s.drafts_accepted);
++        } else {
++            proto("BDONE %d %d %s %.1f", s, st_s.made, fin, dec_ms);
+         }
 -        in.stop.store(false);
 -        // HY4-VISION (protocol 1.6b): image=<path> keys, one per image-pad token of the ids. Decode + resize the pictures (CPU), expand each pad to its run, tell serve with IMG lines.
 -        r.vis = nullptr;
@@ -863,7 +1234,9 @@ index ea4bc36..f995f92 100644
 -            std::string ierr;
 -            if (!images_ok) {
 -                proto("ERR image: this engine was started without the Vision shard (--vision Hy4-Flash-Vision.strata)");
-+    // Reusable single batch-decode step (called both by the main loop and interleaved between BGEN prefill chunks).
++    };
++    int b3_rot = 0;
++    // Reusable single batch-decode / batched-DFly2-verify step (called by main loop and interleaved between BGEN prefill chunks).
 +    auto run_batch_step = [&]() -> bool {
 +        int act_slots[8] = {};
 +        int act_pos[8] = {};
@@ -873,13 +1246,12 @@ index ea4bc36..f995f92 100644
 +            SlotState& st_s = slots[s];
 +            if (!st_s.active) continue;
 +            if (in.bstop_slot(s).exchange(false)) {
-+                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
 +                st_s.active = false;
 +                if (!reuse || st_s.has_images) {
 +                    st_s.fwd = 0;
 +                    st_s.dirty = false;
 +                }
-+                proto("BDONE %d %d cancel %.1f", s, st_s.made, dec_ms);
++                emit_bdone(s, "cancel");
                  continue;
              }
 -            bool bad = false;
@@ -890,7 +1262,6 @@ index ea4bc36..f995f92 100644
 -                    break;
 +            const int pos = st_s.fwd;
 +            if (pos < 0 || pos >= (int)st_s.tok.size() || pos >= max_ctx - 1) {
-+                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
 +                st_s.active = false;
 +                if (!reuse || st_s.has_images) {
 +                    st_s.fwd = 0;
@@ -901,7 +1272,7 @@ index ea4bc36..f995f92 100644
 -            std::vector<int32_t> ex;
 -            if (bad || !expand_image_pads(q.ids, VitCfg().image_token, recs, ex, ierr)) {
 -                proto("ERR image: %s", ierr.c_str());
-+                proto("BDONE %d %d length %.1f", s, st_s.made, dec_ms);
++                emit_bdone(s, "length");
                  continue;
              }
 -            q.ids.swap(ex);
@@ -920,62 +1291,219 @@ index ea4bc36..f995f92 100644
 -            continue;
 +        if (B == 0) return true;
 +
-+        if (!r.forward_batch_decode(act_slots, act_pos, act_toks, B, err)) {
-+            proto("ERR forward_batch: %s", err.c_str());
-+            return false;
++        int m_per[8] = {1, 1, 1, 1, 1, 1, 1, 1};
++        int k_got[8] = {};
++        int32_t draft_tok[8][8] = {};
++        SparseDist draft_qdist[8][8];
++
++        if (batch_draft_on && B <= 4) {
++            int K_req[8] = {};
++            int32_t xa[8] = {};
++            const SampleOpts* samps[8] = {};
++            const std::vector<int32_t>* hists[8] = {};
++            int pen_froms[8] = {};
++            std::mt19937_64* rngs[8] = {};
++            const int b3_low = (B == 3) ? (b3_rot++ % 3) : -1;
++            for (int b = 0; b < B; ++b) {
++                const int s = act_slots[b];
++                SlotState& st_s = slots[s];
++                xa[b] = st_s.tok[act_pos[b]];
++                samps[b] = &st_s.s;
++                hists[b] = &st_s.tok;
++                pen_froms[b] = st_s.pen_from;
++                rngs[b] = &st_s.rng;
++                int kb = (B == 1) ? 7 : (B == 2) ? 3 : (B == 3) ? (b == b3_low ? 1 : 2) : 1;
++                const int rem_tok = st_s.limit - st_s.made - 1;
++                const int rem_ctx = max_ctx - act_pos[b] - 3;
++                kb = std::min(kb, std::min(rem_tok, rem_ctx));
++                if (kb < 1 || !df.can_draft_slot(s, act_pos[b], kb)) kb = 0;
++                K_req[b] = kb;
++            }
++            df.draft_batch(act_slots, act_pos, xa, K_req, samps, hists, pen_froms, rngs, B, batch_draft_cut, k_got, draft_tok, draft_qdist);
++            for (int b = 0; b < B; ++b) {
++                if (k_got[b] > 0) {
++                    SlotState& st_s = slots[act_slots[b]];
++                    for (int j = 1; j <= k_got[b]; ++j) st_s.tok.push_back(draft_tok[b][j]);
++                    act_toks[b] = st_s.tok.data();
++                    m_per[b] = 1 + k_got[b];
++                }
++            }
          }
 -        if (T0 >= max_ctx) {
 -            proto("ERR prompt exceeds context (%d of %d)", T0, max_ctx);
 -            continue;
-+        HCK(hipMemcpyAsync(hl_batch.data(), r.logits, (size_t)B * V * 4, hipMemcpyDeviceToHost, r.st));
-+        HCK(hipStreamSynchronize(r.st));
-+        r.pflush();
 +
++        int base[8] = {};
++        int M_tot = 0;
 +        for (int b = 0; b < B; ++b) {
-+            const int s = act_slots[b];
-+            SlotState& st_s = slots[s];
-+            st_s.fwd = act_pos[b] + 1;
-+            st_s.dirty = true;
-+            if (in.bstop_slot(s).exchange(false)) {
-+                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
-+                st_s.active = false;
-+                if (!reuse || st_s.has_images) {
-+                    st_s.fwd = 0;
-+                    st_s.dirty = false;
-+                }
-+                proto("BDONE %d %d cancel %.1f", s, st_s.made, dec_ms);
-+                continue;
-+            }
-+            float* lg = hl_batch.data() + (size_t)b * V;
-+            if (!finite_row(lg, V)) {
-+                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
-+                st_s.active = false;
-+                st_s.fwd = 0;
-+                st_s.dirty = false;
-+                proto("BDONE %d %d nonfinite %.1f", s, st_s.made, dec_ms);
-+                continue;
-+            }
-+            int next = sample_host(lg, V, st_s.s, st_s.tok, st_s.rng, st_s.pen_from);
-+            st_s.tok.push_back(next);
-+            ++st_s.made;
-+            proto("BT %d %d", s, next);
-+            const char* fin = nullptr;
-+            if (next == EOS || next == EOT) fin = "stop";
-+            else if (st_s.made >= st_s.limit) fin = "length";
-+            else if (in.bstop_slot(s).exchange(false)) fin = "cancel";
-+            if (fin) {
-+                const double dec_ms = (now_s() - st_s.t_decode) * 1000.0;
-+                st_s.active = false;
-+                if (!reuse || st_s.has_images) {
-+                    st_s.fwd = 0;
-+                    st_s.dirty = false;
-+                }
-+                proto("BDONE %d %d %s %.1f", s, st_s.made, fin, dec_ms);
-+            }
++            base[b] = M_tot;
++            M_tot += m_per[b];
          }
 -        if (q.prefill_only) {
 -            proto("ERR prefill=1 is not supported");
 -            continue;
++
++        if (!r.forward_batch_verify(act_slots, act_pos, m_per, act_toks, B, err)) {
++            for (int b = 0; b < B; ++b) slots[act_slots[b]].tok.resize((size_t)act_pos[b] + 1);
++            proto("ERR forward_batch: %s", err.c_str());
++            return false;
+         }
+-        // HY4-VISION: encode the pictures now (loads the shard on first use); the runner hooks fill the prompt's image rows. No KV reuse across picture requests.
+-        if (has_images) {
+-            std::string ierr;
+-            venc.cancel = &in.stop;
+-            r.vcache_release_vram(1280ull << 20);  // reclaim ~1.25 GiB from tail vcache slabs for vision weights + encode scratch
+-            if (!venc.load(o.vision, ierr) || !vctx.setup(venc, r.st, q.ids, recs, r.Tc, ierr)) {
+-                venc.unload();
+-                if (in.stop.load()) {
+-                    proto("DONE 0 %d %.1f 0.0 cancel", T0, (now_s() - t_req) * 1000.0);
+-                    continue;
++        HCK(hipMemcpyAsync(hl_batch.data(), r.logits, (size_t)M_tot * V * 4, hipMemcpyDeviceToHost, r.st));
++        HCK(hipStreamSynchronize(r.st));
++        r.pflush();
++
++        std::uniform_real_distribution<double> u01(0.0, 1.0);
++        for (int b = 0; b < B; ++b) {
++            const int s = act_slots[b];
++            SlotState& st_s = slots[s];
++            const int a = act_pos[b];
++            const int off = base[b];
++            const int kg = k_got[b];
++            st_s.tok.resize((size_t)a + 1);  // drop speculative suffix before emitting verified tokens
++            if (in.bstop_slot(s).exchange(false)) {
++                st_s.fwd = a + 1;
++                st_s.dirty = true;
++                st_s.active = false;
++                if (!reuse || st_s.has_images) {
++                    st_s.fwd = 0;
++                    st_s.dirty = false;
+                 }
+-                proto("ERR image: %s", ierr.c_str());
++                emit_bdone(s, "cancel");
+                 continue;
+             }
+-            fprintf(stderr, "[vision] %zu picture(s), %d image rows, encoded in %.2f s%s\n", recs.size(), vctx.n_rows, vctx.t_encode, venc.cpu_mode ? " (CPU)" : "");
+-            // On <= 12 GB GPUs (or whenever free VRAM < 4 GiB, or CPU fallback), always unload Vision weights immediately after encoding
+-            // so hot MoE experts and elastic KV keep full VRAM headroom (#6528).
+-            size_t vf = 0, vt = 0;
+-            HCK(hipMemGetInfo(&vf, &vt));
+-            if (venc.cpu_mode || vt < ((size_t)15 << 30) || vf < ((size_t)4 << 30)) venc.unload();
+-            r.vis = &vctx;
+-        }
+-        // KV reuse: pure extension, resident rewind (live or prompt-end ring copy), or parked SSD sequence
+-        int start = 0;
+-        bool from_ck = false;
+-        if (!has_images && reuse && fwd > 0 && (int)tok.size() >= fwd) {
+-            const int n = ConvCache::common(tok.data(), fwd, q.ids);
+-            if (n == fwd && fwd < T0) start = fwd;
+-            else if (cc.on && n > 0) {
+-                const int s_live = cc.start_for(n, fwd, T0);
+-                const int s_ck = (cc.ck_pos > 0 && cc.ck_pos <= fwd) ? cc.start_for(n, cc.ck_pos, T0) : -1;
+-                if (s_live > 0 && s_live >= s_ck) start = s_live;
+-                else if (s_ck > 0) {
+-                    start = s_ck;
+-                    from_ck = true;
++            const bool prob_mode = !st_s.s.greedy() || st_s.s.penalties();
++            int n_acc = 0;
++            int nxt = 0;
++            bool nonfinite = false;
++            if (!prob_mode) {
++                for (int j = 0; j <= kg; ++j) {
++                    const float* lg = hl_batch.data() + (size_t)(off + j) * V;
++                    if (!finite_row(lg, V)) { nonfinite = true; break; }
++                    int bi = 0;
++                    float bv = lg[0];
++                    for (int i = 1; i < V; ++i) {
++                        if (lg[i] > bv) { bv = lg[i]; bi = i; }
++                    }
++                    if (j < kg && bi == draft_tok[b][j + 1]) {
++                        ++n_acc;
++                    } else {
++                        nxt = bi;
++                        break;
++                    }
++                }
++            } else {
++                std::vector<int32_t> cur_hist = st_s.tok;
++                for (int j = 0; j <= kg; ++j) {
++                    const float* lg = hl_batch.data() + (size_t)(off + j) * V;
++                    if (!finite_row(lg, V)) { nonfinite = true; break; }
++                    SparseDist p_res;
++                    compute_dist_full(lg, V, st_s.s, cur_hist, p_res, st_s.pen_from);
++                    if (j < kg) {
++                        const int32_t y_tok = draft_tok[b][j + 1];
++                        const SparseDist& q_c = draft_qdist[b][j + 1];
++                        const double py = dist_prob_of(p_res, y_tok);
++                        const double qy = dist_prob_of(q_c, y_tok);
++                        if (qy > 0.0 && u01(st_s.rng) * qy < py) {
++                            ++n_acc;
++                            cur_hist.push_back(y_tok);
++                            continue;
++                        }
++                        double z = 0.0;
++                        for (auto& kv : p_res) {
++                            const double diff = kv.second - dist_prob_of(q_c, kv.first);
++                            kv.second = diff > 0.0 ? diff : 0.0;
++                            z += kv.second;
++                        }
++                        if (z > 1e-15) {
++                            for (auto& kv : p_res) kv.second /= z;
++                        } else {
++                            compute_dist_full(lg, V, st_s.s, cur_hist, p_res, st_s.pen_from);
++                        }
++                        nxt = sample_from_dist(p_res, st_s.rng);
++                        break;
++                    } else {
++                        nxt = sample_from_dist(p_res, st_s.rng);
++                        break;
++                    }
+                 }
+             }
++            if (nonfinite) {
++                st_s.active = false;
++                st_s.fwd = 0;
++                st_s.dirty = false;
++                emit_bdone(s, "nonfinite");
++                continue;
++            }
++            st_s.drafts_offered += (uint64_t)kg;
++            st_s.drafts_accepted += (uint64_t)n_acc;
++            st_s.fwd = a + 1 + n_acc;
++            st_s.dirty = true;
++            // Emit accepted draft tokens + bonus target token
++            int32_t emit_list[9] = {};
++            int n_emit = 0;
++            for (int j = 1; j <= n_acc; ++j) emit_list[n_emit++] = draft_tok[b][j];
++            emit_list[n_emit++] = nxt;
++            for (int e = 0; e < n_emit; ++e) {
++                const int32_t tok_out = emit_list[e];
++                st_s.tok.push_back(tok_out);
++                ++st_s.made;
++                proto("BT %d %d", s, tok_out);
++                const char* fin = nullptr;
++                if (tok_out == EOS || tok_out == EOT) fin = "stop";
++                else if (st_s.made >= st_s.limit) fin = "length";
++                else if (in.bstop_slot(s).exchange(false)) fin = "cancel";
++                if (fin) {
++                    st_s.fwd = std::min(st_s.fwd, (int)st_s.tok.size());
++                    st_s.active = false;
++                    if (!reuse || st_s.has_images) {
++                        st_s.fwd = 0;
++                        st_s.dirty = false;
++                    }
++                    emit_bdone(s, fin);
++                    break;
++                }
++            }
++            if (st_s.active && use_spec) {
++                df.snap_slot_h(s, off + n_acc);
++                r.save_slot_dfly_cap_from_batch(s, a + n_acc, off + n_acc, b);
++            }
+         }
+-        ConvCache::Pick pk;
+-        if (cc.on && !has_images) {
+-            pk = cc.best(q.ids);
+-            if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
 +        return true;
 +    };
 +    while (true) {
@@ -989,15 +1517,12 @@ index ea4bc36..f995f92 100644
 +            if (!in.next(line)) break;
 +            got_line = true;
          }
--        // HY4-VISION: encode the pictures now (loads the shard on first use); the runner hooks fill the prompt's image rows. No KV reuse across picture requests.
--        if (has_images) {
--            std::string ierr;
--            venc.cancel = &in.stop;
--            r.vcache_release_vram(1280ull << 20);  // reclaim ~1.25 GiB from tail vcache slabs for vision weights + encode scratch
--            if (!venc.load(o.vision, ierr) || !vctx.setup(venc, r.st, q.ids, recs, r.Tc, ierr)) {
--                venc.unload();
--                if (in.stop.load()) {
--                    proto("DONE 0 %d %.1f 0.0 cancel", T0, (now_s() - t_req) * 1000.0);
+-        const bool same_conv = start > 0 && (cc.ck_pos > 0 ? start >= cc.ck_pos - 8 : fwd - start <= 512);
+-        if (cc.on && dirty && fwd >= cc.min_tokens && (pk.ent >= 0 || !same_conv)) {
+-            const std::string protect = pk.path;
+-            cc.park(r, tok, fwd, protect);
+-            dirty = false;
+-            if (pk.ent >= 0) {
 +
 +        if (got_line) {
 +            if (line == "QUIT") break;
@@ -1016,9 +1541,8 @@ index ea4bc36..f995f92 100644
 +            if (q.is_batch) {
 +                if (s < 0 || s >= eff_batch || slots[s].active) {
 +                    proto("ERR BGEN: slot %d busy or out of range", s);
-                     continue;
-                 }
--                proto("ERR image: %s", ierr.c_str());
++                    continue;
++                }
 +            }
 +            in.stop.store(false);
 +            // HY4-VISION (protocol 1.6b): image=<path> keys, one per image-pad token of the ids.
@@ -1051,29 +1575,8 @@ index ea4bc36..f995f92 100644
 +                for (size_t i = 0; i < recs.size(); ++i) proto("IMG %zu %d", i + 1, image_token_count(recs[i].h, recs[i].w));
 +            } else if (std::find(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token) != q.ids.end()) {
 +                proto("ERR image: 0 files for %d image placeholders", (int)std::count(q.ids.begin(), q.ids.end(), (int32_t)VitCfg().image_token));
-                 continue;
-             }
--            fprintf(stderr, "[vision] %zu picture(s), %d image rows, encoded in %.2f s%s\n", recs.size(), vctx.n_rows, vctx.t_encode, venc.cpu_mode ? " (CPU)" : "");
--            // On <= 12 GB GPUs (or whenever free VRAM < 4 GiB, or CPU fallback), always unload Vision weights immediately after encoding
--            // so hot MoE experts and elastic KV keep full VRAM headroom (#6528).
--            size_t vf = 0, vt = 0;
--            HCK(hipMemGetInfo(&vf, &vt));
--            if (venc.cpu_mode || vt < ((size_t)15 << 30) || vf < ((size_t)4 << 30)) venc.unload();
--            r.vis = &vctx;
--        }
--        // KV reuse: pure extension, resident rewind (live or prompt-end ring copy), or parked SSD sequence
--        int start = 0;
--        bool from_ck = false;
--        if (!has_images && reuse && fwd > 0 && (int)tok.size() >= fwd) {
--            const int n = ConvCache::common(tok.data(), fwd, q.ids);
--            if (n == fwd && fwd < T0) start = fwd;
--            else if (cc.on && n > 0) {
--                const int s_live = cc.start_for(n, fwd, T0);
--                const int s_ck = (cc.ck_pos > 0 && cc.ck_pos <= fwd) ? cc.start_for(n, cc.ck_pos, T0) : -1;
--                if (s_live > 0 && s_live >= s_ck) start = s_live;
--                else if (s_ck > 0) {
--                    start = s_ck;
--                    from_ck = true;
++                continue;
++            }
 +            const int T0 = (int)q.ids.size();
 +            if (T0 == 0) {
 +                proto("ERR empty prompt");
@@ -1092,20 +1595,8 @@ index ea4bc36..f995f92 100644
 +                if (s < 0) {
 +                    proto("ERR no free slot");
 +                    continue;
-                 }
-             }
--        }
--        ConvCache::Pick pk;
--        if (cc.on && !has_images) {
--            pk = cc.best(q.ids);
--            if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
--        }
--        const bool same_conv = start > 0 && (cc.ck_pos > 0 ? start >= cc.ck_pos - 8 : fwd - start <= 512);
--        if (cc.on && dirty && fwd >= cc.min_tokens && (pk.ent >= 0 || !same_conv)) {
--            const std::string protect = pk.path;
--            cc.park(r, tok, fwd, protect);
--            dirty = false;
--            if (pk.ent >= 0) {
++                }
++            }
 +            in.bstop_slot(s).store(false);
 +            r.bind_slot(s);
 +            SlotState& st_s = slots[s];
@@ -1266,6 +1757,7 @@ index ea4bc36..f995f92 100644
 -            if (fin == "error") {
 -                proto("ERR spec: %s", e2.c_str());
 +            if (start == 0 || pk.ent >= 0) cc.set_ck_pos(s, -1);
++            r.clear_slot_dfly_cap(s);
 +            st_s.tok.assign(q.ids.begin(), q.ids.end());
 +            st_s.fwd = 0;
 +            st_s.has_images = has_images;
@@ -1297,7 +1789,13 @@ index ea4bc36..f995f92 100644
 +                if (done > start) st_s.dirty = true;
 +                if (last) {
 +                    r.head(T, T - 1);
-+                    if (use_spec && !q.is_batch) df.snap_h(0);
++                    if (use_spec) {
++                        if (!q.is_batch) df.snap_h(0);
++                        else {
++                            df.snap_slot_h(s, 0);
++                            r.save_slot_dfly_cap_from_prefill(s, T0 - 1);
++                        }
++                    }
 +                }
 +                HCK(hipStreamSynchronize(r.st));
 +                r.pflush();
@@ -1391,6 +1889,8 @@ index ea4bc36..f995f92 100644
 +                    st_s.s = q.s;
 +                    st_s.rng = rng;
 +                    st_s.t_decode = now_s();
++                    st_s.drafts_offered = 0;
++                    st_s.drafts_accepted = 0;
 +                } else {
 +                    if (!reuse || has_images || nonfinite) {
 +                        st_s.fwd = 0;
@@ -1438,10 +1938,6 @@ index ea4bc36..f995f92 100644
 +                proto("T %d", next);
 +                if (next == EOS || next == EOT) {
 +                    finish = "stop";
-+                    break;
-+                }
-+                if (in.stop.load()) {
-+                    finish = "cancel";
                      break;
                  }
 -                next = sample_host(hl.data(), V, q.s, tok, rng);
@@ -1469,6 +1965,10 @@ index ea4bc36..f995f92 100644
 -            r.head(1, 0);
 -            HCK(hipStreamSynchronize(r.st));
 -            r.pflush();
++                if (in.stop.load()) {
++                    finish = "cancel";
++                    break;
++                }
 +                if (made >= limit) break;
 +                int pos = (int)st_s.tok.size() - 1;
 +                if (!r.forward_chunk(st_s.tok.data(), pos, 1, err)) {

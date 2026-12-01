@@ -13,6 +13,7 @@ IMAGE="${IMAGE:-strata-server:0.2.19}"
 STRATA_DIR="${STRATA_DIR:-/mnt/cache/strata}"
 MAX_CTX="${MAX_CTX:-262144}"
 BATCH_SLOTS="${BATCH_SLOTS:-4}"
+ADMIT_SHORT_FIRST="${ADMIT_SHORT_FIRST:-4096}"
 ENGRAM_CACHE_MIB="${ENGRAM_CACHE_MIB:-32768}"
 # 48 GiB tmpfs holds ~20+ long conversations; min 2048 tokens stops one-shot judge calls from
 # churning long sessions. Patched strata-hy4 (hy4/patches/04-strata-convcache-fix.patch +
@@ -38,6 +39,7 @@ docker run --init --name "$NAME" --no-healthcheck \
   -v "$STRATA_DIR":/strata:ro \
   -p "127.0.0.1:${PORT}:${PORT}" \
   -e PYTHONPATH=/strata/repo/terminal \
+  -e STRATA_ADMIT_SHORT_FIRST="${ADMIT_SHORT_FIRST}" \
   -e STRATA_ALLOWED_HOSTS="localhost,127.0.0.1,jaison,llm-swap,192.168.50.202,100.64.0.1" \
   "$IMAGE" bash -c "
 cat > /tmp/strata-hy4.json <<EOF
