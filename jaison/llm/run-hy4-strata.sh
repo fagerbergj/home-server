@@ -9,7 +9,7 @@ set -euo pipefail
 
 NAME="${NAME:-hy4}"
 PORT="${PORT:-9991}"
-IMAGE="${IMAGE:-strata-server:0.2.19}"
+IMAGE="${IMAGE:-strata-server:0.2.23}"
 STRATA_DIR="${STRATA_DIR:-/mnt/cache/strata}"
 MAX_CTX="${MAX_CTX:-262144}"
 BATCH_SLOTS="${BATCH_SLOTS:-4}"

@@ -47,14 +47,14 @@ models:
     cmd: >
       docker run --rm --init --name embed --no-healthcheck
       -v ${hf}:/root/.cache/huggingface:ro -p 127.0.0.1:9995:9995
-      ghcr.io/ggml-org/llama.cpp:server-b11371
+      ghcr.io/ggml-org/llama.cpp:server-b12855
       -m /root/.cache/huggingface/hub/models--Qwen--Qwen3-Embedding-4B-GGUF/snapshots/f4602530db1d980e16da9d7d3a70294cf5c190be/Qwen3-Embedding-4B-Q8_0.gguf
       --embedding --pooling last -ngl 0 -t 24
       -c 16384 --parallel 4 -ub 4096 -b 4096
       --host 0.0.0.0 --port 9995 --metrics
     cmdStop: docker stop embed
 
-  # Qwen3.8-Flash-Next via Strata v0.2.19 (strata-split-4-amd + DFlash2 + GPU Vision, UD-Q4_K_XL).
+  # Qwen3.8-Flash-Next via Strata v0.2.23 / engine 0.1.69 (strata-split-4-amd + DFlash2 + GPU Vision, UD-Q4_K_XL).
   # Resident default: 199.6 tok/s coding decode, 167 tok/s 4-way aggregate, 416k INT8 KV (262k ctx, 8 lanes),
   # 32.6s cold boot. See run-flashnext-strata.sh.
   "qwen3.8-flash-next":
