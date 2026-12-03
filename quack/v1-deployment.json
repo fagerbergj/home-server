@@ -91,6 +91,13 @@
       "settings": {
         "maxConcurrency": 2
       }
+    },
+    "memory": {
+      "settings": {
+        "embedProvider": "local",
+        "embedModel": "qwen3-embed",
+        "maxConcurrency": 2
+      }
     }
   }
 }
