@@ -38,6 +38,17 @@
             "cacheRead": 0.015
           }
         },
+        "qwen4-35b": {
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "images": true,
+          "price": {
+            "input": 0.06,
+            "output": 0.36,
+            "cacheRead": 0.003
+          }
+        },
         "qwen3-omni-30b": {
           "contextWindow": 32768,
           "maxTokens": 4096,

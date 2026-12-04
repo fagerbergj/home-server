@@ -34,6 +34,11 @@ groups:
     swap: false
     exclusive: true
     members: ["hy4-flash"]
+  # On-demand Qwen4-35B-A3B (2x 2-GPU Data-Parallel Q8_0 + MTP n=2 + Vision, 524k unified KV, 20 slots, 8s cold boot).
+  "qwen4":
+    swap: true
+    exclusive: true
+    members: ["qwen4-35b"]
 
 models:
   # Qwen3-Embedding-4B Q8 on the CPU (the cards belong to the big models); the media router reaches it through its peers list.
@@ -109,3 +114,17 @@ models:
       - "NAME=hy4"
     cmd: ${llm_dir}/run-hy4-strata.sh
     cmdStop: docker stop -t 60 hy4
+
+  # Qwen4-35B-A3B Q8_0 via llama.cpp b12973 (2x 2-GPU DP replicas behind prefix-sticky proxy, MTP n=2, GPU Vision).
+  # 524k unified Q8_0 KV (262k/replica, 20 concurrent slots), 8s cold boot.
+  # Measured 2026-12-04: 86.8 tok/s solo, 229 tok/s @ B=4 (63/stream), 270 tok/s @ B=8, 404-431 tok/s @ B=16.
+  "qwen4-35b":
+    concurrencyLimit: 1000
+    proxy: "http://127.0.0.1:9992"
+    checkEndpoint: /health
+    ttl: 3600
+    env:
+      - "PORT=9992"
+      - "NAME=qwen4"
+    cmd: ${llm_dir}/run-qwen4.sh
+    cmdStop: docker stop -t 60 qwen4-0 qwen4-1

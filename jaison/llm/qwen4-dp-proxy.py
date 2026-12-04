@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Prefix-sticky, least-in-flight HTTP reverse proxy for 2x 2-GPU llama-server DP replicas.
+
+Pure Python stdlib so it runs identically on host or inside the Alpine llama-swap container.
+Routes multi-turn sessions to the same replica (maximizing KV cache hits) while spilling
+over to the less-loaded replica when queue imbalance >= SPILL_DIFF.
+"""
+import hashlib
+import http.client
+import json
+import os
+import signal
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LISTEN_HOST = os.environ.get("PROXY_HOST", "127.0.0.1")
+LISTEN_PORT = int(os.environ.get("PROXY_PORT", "9992"))
+BACKENDS = [
+    (h.split(":")[0], int(h.split(":")[1]))
+    for h in os.environ.get("PROXY_BACKENDS", "127.0.0.1:9997,127.0.0.1:9998").split(",")
+    if h.strip()
+]
+SPILL_DIFF = int(os.environ.get("PROXY_SPILL_DIFF", "2"))
+
+_lock = threading.Lock()
+_inflight = [0] * len(BACKENDS)
+_rr = 0
+
+
+def _msg_text(msg) -> str:
+    content = msg.get("content", "") if isinstance(msg, dict) else ""
+    if isinstance(content, str):
+        return content[:2048]
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", ""))[:1024])
+            elif isinstance(item, dict) and item.get("type") == "image_url":
+                url = str((item.get("image_url") or {}).get("url", ""))
+                parts.append(hashlib.sha256(url.encode("utf-8", "ignore")).hexdigest()[:16])
+        return "|".join(parts)[:2048]
+    return ""
+
+
+def _prefix_key(body: bytes):
+    try:
+        obj = json.loads(body)
+    except Exception:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    msgs = obj.get("messages")
+    if isinstance(msgs, list) and msgs:
+        # Hash up to the first 2 messages (system + initial user prompt) so every follow-up turn
+        # of the same session maps deterministically to the same replica.
+        seed = "\n---\n".join(_msg_text(m) for m in msgs[:2])
+        if seed:
+            return int.from_bytes(hashlib.blake2b(seed.encode("utf-8"), digest_size=8).digest(), "big")
+    prompt = obj.get("prompt")
+    if isinstance(prompt, str) and prompt:
+        return int.from_bytes(hashlib.blake2b(prompt[:2048].encode("utf-8"), digest_size=8).digest(), "big")
+    return None
+
+
+def _pick_backend(body: bytes) -> int:
+    global _rr
+    key = _prefix_key(body) if body else None
+    with _lock:
+        if len(BACKENDS) == 1:
+            _inflight[0] += 1
+            return 0
+        if key is None:
+            idx = min(range(len(BACKENDS)), key=lambda i: (_inflight[i], (i - _rr) % len(BACKENDS)))
+            _rr = (idx + 1) % len(BACKENDS)
+            _inflight[idx] += 1
+            return idx
+        pref = key % len(BACKENDS)
+        best = min(range(len(BACKENDS)), key=lambda i: _inflight[i])
+        chosen = best if (_inflight[pref] - _inflight[best]) >= SPILL_DIFF else pref
+        _inflight[chosen] += 1
+        return chosen
+
+
+def _release_backend(idx: int) -> None:
+    with _lock:
+        _inflight[idx] = max(0, _inflight[idx] - 1)
+
+
+def _check_backend_health(host: str, port: int) -> bool:
+    conn = http.client.HTTPConnection(host, port, timeout=3)
+    try:
+        conn.request("GET", "/health")
+        resp = conn.getresponse()
+        resp.read()
+        return resp.status == 200
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+class ProxyHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _handle_health(self):
+        ok = [_check_backend_health(h, p) for h, p in BACKENDS]
+        healthy = all(ok)
+        payload = json.dumps({
+            "status": "ok" if healthy else "loading",
+            "replicas": len(BACKENDS),
+            "ready": sum(1 for x in ok if x),
+            "inflight": list(_inflight),
+        }).encode()
+        self.send_response(200 if healthy else 503)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _forward(self, method: str):
+        if method == "GET" and self.path.split("?")[0] == "/health":
+            self._handle_health()
+            return
+
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length > 0 else b""
+        idx = _pick_backend(body) if method == "POST" else 0
+        if method != "POST":
+            with _lock:
+                _inflight[idx] += 1
+
+        try:
+            host, port = BACKENDS[idx]
+            conn = http.client.HTTPConnection(host, port, timeout=3600)
+            fwd_headers = {}
+            for k, v in self.headers.items():
+                lk = k.lower()
+                if lk in ("host", "connection", "transfer-encoding", "keep-alive", "proxy-connection"):
+                    continue
+                fwd_headers[k] = v
+            fwd_headers["Host"] = f"{host}:{port}"
+            if body:
+                fwd_headers["Content-Length"] = str(len(body))
+            try:
+                conn.request(method, self.path, body=body if body else None, headers=fwd_headers)
+                resp = conn.getresponse()
+            except Exception as err:
+                conn.close()
+                msg = json.dumps({"error": f"upstream {host}:{port}: {err}"}).encode()
+                self.send_response(502)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(msg)))
+                self.end_headers()
+                self.wfile.write(msg)
+                return
+
+            try:
+                self.send_response(resp.status, resp.reason)
+                is_chunked = False
+                has_length = False
+                for k, v in resp.getheaders():
+                    lk = k.lower()
+                    if lk in ("connection", "keep-alive", "proxy-connection"):
+                        continue
+                    if lk == "transfer-encoding" and "chunked" in v.lower():
+                        is_chunked = True
+                    if lk == "content-length":
+                        has_length = True
+                    self.send_header(k, v)
+                if not is_chunked and not has_length:
+                    self.send_header("Connection", "close")
+                self.end_headers()
+
+                if is_chunked:
+                    while True:
+                        chunk = resp.read1(8192)
+                        if not chunk:
+                            break
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                else:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                conn.close()
+        finally:
+            _release_backend(idx)
+
+    def do_GET(self):
+        self._forward("GET")
+
+    def do_POST(self):
+        self._forward("POST")
+
+    def do_OPTIONS(self):
+        self._forward("OPTIONS")
+
+
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def main():
+    srv = ReusableThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), ProxyHandler)
+    stop = lambda *_a: threading.Thread(target=srv.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    print(f"[qwen4-dp-proxy] listening on {LISTEN_HOST}:{LISTEN_PORT} -> {BACKENDS} (spill_diff={SPILL_DIFF})", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
