@@ -122,13 +122,54 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def _read_request_body(self) -> bytes:
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in te:
+            chunks = []
+            while True:
+                line = self.rfile.readline()
+                if not line:
+                    raise ValueError("unexpected EOF reading chunk size")
+                size_token = line.split(b";", 1)[0].strip()
+                size = int(size_token, 16)
+                if size == 0:
+                    while True:
+                        trailer = self.rfile.readline()
+                        if not trailer or trailer in (b"\r\n", b"\n"):
+                            break
+                    break
+                remaining = size
+                while remaining > 0:
+                    data = self.rfile.read(remaining)
+                    if not data:
+                        raise ValueError("unexpected EOF reading chunk payload")
+                    chunks.append(data)
+                    remaining -= len(data)
+                crlf = self.rfile.readline()
+                if not crlf:
+                    raise ValueError("unexpected EOF reading chunk delimiter")
+            return b"".join(chunks)
+        length = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(length) if length > 0 else b""
+
     def _forward(self, method: str):
         if method == "GET" and self.path.split("?")[0] == "/health":
             self._handle_health()
             return
 
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length) if length > 0 else b""
+        try:
+            body = self._read_request_body()
+        except Exception as err:
+            self.close_connection = True
+            msg = json.dumps({"error": f"invalid request body: {err}"}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(msg)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(msg)
+            return
+
         idx = _pick_backend(body) if method == "POST" else 0
         if method != "POST":
             with _lock:
@@ -140,11 +181,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
             fwd_headers = {}
             for k, v in self.headers.items():
                 lk = k.lower()
-                if lk in ("host", "connection", "transfer-encoding", "keep-alive", "proxy-connection"):
+                if lk in ("host", "connection", "transfer-encoding", "keep-alive", "proxy-connection", "content-length", "expect"):
                     continue
                 fwd_headers[k] = v
             fwd_headers["Host"] = f"{host}:{port}"
-            if body:
+            if body or method in ("POST", "PUT", "PATCH"):
                 fwd_headers["Content-Length"] = str(len(body))
             try:
                 conn.request(method, self.path, body=body if body else None, headers=fwd_headers)
@@ -160,7 +201,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 return
 
             try:
-                self.send_response(resp.status, resp.reason)
+                self.send_response_only(resp.status, resp.reason)
                 is_chunked = False
                 has_length = False
                 for k, v in resp.getheaders():
@@ -173,6 +214,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         has_length = True
                     self.send_header(k, v)
                 if not is_chunked and not has_length:
+                    self.close_connection = True
                     self.send_header("Connection", "close")
                 self.end_headers()
 
