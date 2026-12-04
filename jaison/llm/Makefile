@@ -1,4 +1,4 @@
-.PHONY: up down images strata-image hy4-image mtp-image glm-image inkling-image qwen4-image
+.PHONY: up down images strata-image hy4-image mtp-image glm-image inkling-image qwen4-image qwen4-vllm-image
 
 CONTAINERS := qwen38-27b-vllm flash-next glm deepseek hy4 qwen4 qwen4-0 qwen4-1 embed mimo omni muse inkling
 
@@ -31,6 +31,8 @@ QWEN4_BASE ?= b12973
 patch_sha = $(shell cd $(1) && for p in $$(ls *.patch | head -n $(or $(2),99)); do printf '%s=%s,' "$${p%%-*}" "$$(sha256sum $$p | cut -c1-12)"; done)
 qwen4-image:
 	docker build -f upstream/patched.Dockerfile --build-arg LLAMA_COMMIT=$(QWEN4_COMMIT) --build-arg LLAMA_VERSION=$(QWEN4_BASE) --build-arg PATCHES=qwen4/patches --build-arg NPATCH=0 --build-arg PATCH_SHA=none -t llama-qwen4:$(QWEN4_BASE) .
+qwen4-vllm-image:
+	docker build -f qwen4/vllm.Dockerfile -t vllm-qwen4:gfx1201 .
 hy4-image:
 	docker build -f upstream/patched.Dockerfile --build-arg LLAMA_COMMIT=$(HY4_COMMIT) --build-arg LLAMA_VERSION=2a335259 --build-arg PATCHES=hy4/patches --build-arg NPATCH=99 --build-arg PATCH_SHA=$(call patch_sha,hy4/patches) -t llama-hy4:2a335259-p3 .
 mtp-image:

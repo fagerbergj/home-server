@@ -34,7 +34,7 @@ groups:
     swap: false
     exclusive: true
     members: ["hy4-flash"]
-  # On-demand Qwen4-35B-A3B (2x 2-GPU Data-Parallel Q8_0 + MTP n=2 + Vision, 524k unified KV, 20 slots, 8s cold boot).
+  # On-demand Qwen4-35B-A3B FP8 (vLLM 2x TP=2 DP + MTP=3 + Vision + shared tmpfs PLE, 1.06M FP8 KV, 881 tok/s @ B=32).
   "qwen4":
     swap: true
     exclusive: true
@@ -115,9 +115,10 @@ models:
     cmd: ${llm_dir}/run-hy4-strata.sh
     cmdStop: docker stop -t 60 hy4
 
-  # Qwen4-35B-A3B Q8_0 via llama.cpp b12973 (2x 2-GPU DP replicas behind prefix-sticky proxy, MTP n=2, GPU Vision).
-  # 524k unified Q8_0 KV (262k/replica, 20 concurrent slots), 8s cold boot.
-  # Measured 2026-12-04: 86.8 tok/s solo, 229 tok/s @ B=4 (63/stream), 270 tok/s @ B=8, 404-431 tok/s @ B=16.
+  # Qwen4-35B-A3B FP8 via vLLM (vllm-qwen4:gfx1201, 2x TP=2 DP behind prefix-sticky proxy, MTP=3, GPU Vision).
+  # 1.06M FP8 KV (532k/replica, 262k/session), shared 20 GiB tmpfs PLE, native Qwen4 tokenizer/tool/reasoning parsers.
+  # Measured 2026-12-04: 101.8 tok/s solo, 332 tok/s @ B=8, 499 @ B=16, 649 @ B=24, 881.3 @ B=32, 8,566 tok/s 2x12k prefill.
+  # See run-qwen4-llamacpp.sh for the 8s-boot llama.cpp Q8_0 fallback.
   "qwen4-35b":
     concurrencyLimit: 1000
     proxy: "http://127.0.0.1:9992"
@@ -127,4 +128,4 @@ models:
       - "PORT=9992"
       - "NAME=qwen4"
     cmd: ${llm_dir}/run-qwen4.sh
-    cmdStop: docker stop -t 60 qwen4-0 qwen4-1
+    cmdStop: docker stop -t 120 qwen4-0 qwen4-1
