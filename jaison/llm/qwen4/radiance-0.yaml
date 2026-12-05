@@ -1,0 +1,22 @@
+# Radiance 2.5.0 replica 0 (cards 0,1) for Qwen4-35B-A3B IQ8R + DFlash2.
+server:
+  host: 0.0.0.0
+  port: 9997
+  log: info
+  read-timeout: 300
+  write-timeout: 1800
+cards: [0, 1]
+models:
+  qwen4-35b:
+    model: /models/qwen4-35b-a3b-iq8r-df2.rad
+    tp: 2
+    max-num-seqs: 16
+    max-model-len: 262144
+    kv-cache-dtype: bf16
+    ngram-placement: ram
+    embedding-placement: ram
+    vision-tower-placement: ram
+    checkpoint-slots: 48
+    checkpoint-draft-window: true
+    prefix-resume: nearest
+    reasoning-effort: high

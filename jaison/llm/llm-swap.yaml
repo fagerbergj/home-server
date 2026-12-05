@@ -34,7 +34,7 @@ groups:
     swap: false
     exclusive: true
     members: ["hy4-flash"]
-  # On-demand Qwen4-35B-A3B FP8 (vLLM 2x TP=2 DP + MTP=3 + R9700 MoE + bf16 KV + shared tmpfs PLE, 580.5 tok/s @ B=16).
+  # On-demand Qwen4-35B-A3B IQ8R + DFlash2 (radiance:2.5.0 2x TP=2 DP, 2.37M bf16 KV, 1,368 tok/s @ B=16).
   "qwen4":
     swap: true
     exclusive: true
@@ -115,12 +115,12 @@ models:
     cmd: ${llm_dir}/run-hy4-strata.sh
     cmdStop: docker stop -t 60 hy4
 
-  # Qwen4-35B-A3B FP8 via vLLM (vllm-qwen4:gfx1201, 2x TP=2 DP behind LRU prefix-sticky proxy, MTP=3, GPU Vision).
-  # 556k bf16 KV (278k/replica, 262k/session), R9700-tuned E=256,N=256 FP8 MoE, shared 20 GiB tmpfs PLE,
-  # native Qwen4 tokenizer/tool/reasoning parsers, --enable-prompt-tokens-details, default reasoning_effort=high
-  # (clients override per request via standard OpenAI reasoning_effort, e.g. xhigh/high/low/none).
-  # Measured 2026-12-05: 98.2 tok/s solo, 391 @ B=8, 581 @ B=16; 8/8 contracts (high), 4/4 sleeper, 18/18 reviewer (xhigh).
-  # See run-qwen4-llamacpp.sh for the 8s-boot llama.cpp Q8_0 fallback.
+  # Qwen4-35B-A3B IQ8R + DFlash2 via stilldeadcode/radiance:2.5.0 (2x TP=2 DP behind LRU prefix-sticky proxy, Vision).
+  # 2.37M lossless bf16 KV (1.186M/replica, 262k/session), 48 checkpoint slots/replica, prefix-resume: nearest,
+  # native Qwen4 tool/reasoning parsers + OpenAI reasoning_effort (default high; clients override per request).
+  # Measured 2026-12-05: 17.4s cold boot, 221-233 tok/s solo (high), 1,009 @ B=8, 1,368 @ B=16;
+  # prod evals: 4/4 sleeper (19.5s p50), 8/8 contracts (171.6 tok/s), 16/18 reviewer xhigh (0.9275, 0 FB, 96.9% cache).
+  # Fallbacks: run-qwen4-vllm.sh (vLLM FP8 2x TP=2), run-qwen4-llamacpp.sh (llama.cpp Q8_0).
   "qwen4-35b":
     concurrencyLimit: 1000
     proxy: "http://127.0.0.1:9992"

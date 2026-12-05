@@ -11,6 +11,7 @@ down:
 
 images: strata-image
 	docker pull ghcr.io/ggml-org/llama.cpp:server-b12973
+	docker pull docker.io/stilldeadcode/radiance:2.5.0
 	docker pull docker.io/stilldeadcode/vllm-radiance:0.9.3
 
 strata-image:
