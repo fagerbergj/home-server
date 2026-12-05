@@ -4,7 +4,6 @@ healthCheckTimeout: 2400   # vLLM cold torch.compile; large mmap + KV pools can 
 timeouts:
   responseHeader: 0   # never guillotine long first-byte waits
 logLevel: info
-includeAliasesInList: true
 hooks:
   on_startup:
     preload: ["qwen3-embed", "hy4-flash"]
@@ -118,13 +117,11 @@ models:
 
   # Qwen4-35B-A3B FP8 via vLLM (vllm-qwen4:gfx1201, 2x TP=2 DP behind LRU prefix-sticky proxy, MTP=3, GPU Vision).
   # 556k bf16 KV (278k/replica, 262k/session), R9700-tuned E=256,N=256 FP8 MoE, shared 20 GiB tmpfs PLE,
-  # native Qwen4 tokenizer/tool/reasoning parsers, --enable-prompt-tokens-details.
-  # Alias qwen4-35b-xhigh shares the exact same loaded containers and injects reasoning_effort=xhigh in the proxy.
+  # native Qwen4 tokenizer/tool/reasoning parsers, --enable-prompt-tokens-details, default reasoning_effort=high
+  # (clients override per request via standard OpenAI reasoning_effort, e.g. xhigh/high/low/none).
   # Measured 2026-12-05: 98.2 tok/s solo, 391 @ B=8, 581 @ B=16; 8/8 contracts (high), 4/4 sleeper, 18/18 reviewer (xhigh).
   # See run-qwen4-llamacpp.sh for the 8s-boot llama.cpp Q8_0 fallback.
   "qwen4-35b":
-    aliases:
-      - "qwen4-35b-xhigh"
     concurrencyLimit: 1000
     proxy: "http://127.0.0.1:9992"
     checkEndpoint: /health

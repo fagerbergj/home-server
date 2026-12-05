@@ -7,8 +7,8 @@
 # /dev/shm (preventing RCCL SHM PID collisions).
 # Capacity: 556k bf16 KV tokens (278k/replica, 262k/session), MTP=3 + index_share_for_mtp_iteration,
 # R9700-tuned E=256,N=256 FP8 MoE Triton config, --enable-prompt-tokens-details, native Qwen4
-# tokenizer/tool/reasoning parsers + GPU Vision. Default reasoning_effort=high (qwen4-35b-xhigh
-# alias injects xhigh via qwen4-dp-proxy.py on the same loaded containers).
+# tokenizer/tool/reasoning parsers + GPU Vision. Default reasoning_effort=high (clients override per
+# request via standard OpenAI reasoning_effort, e.g. xhigh/high/low/none).
 # Measured 2026-12-05: 98.2 tok/s solo, 390.7 @ B=8, 580.5 @ B=16 (44.5/stream);
 # prod evals: 8/8 contracts-core (high, 1.000), 4/4 sleeper-lineup (1.000), 18/18 reviewer-core (xhigh, 9/9 caught, 0 false blocks).
 # See run-qwen4-llamacpp.sh for the 8s-boot llama.cpp Q8_0 fallback.

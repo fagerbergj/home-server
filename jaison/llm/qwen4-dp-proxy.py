@@ -4,9 +4,7 @@
 Pure Python stdlib so it runs identically on host or inside the Alpine llama-swap container.
 Pins brand-new session prefixes to the least-loaded replica in an LRU table so multi-turn
 sessions hit the same KV prefix cache without static-hash collisions at low concurrency,
-spilling to the less-loaded replica when queue imbalance >= SPILL_DIFF. Also rewrites
-effort-suffixed model aliases (e.g. `qwen4-35b-xhigh`) onto the single loaded model with
-`chat_template_kwargs.reasoning_effort` set when the caller did not specify one.
+spilling to the less-loaded replica when queue imbalance >= SPILL_DIFF.
 """
 import hashlib
 import http.client
@@ -27,35 +25,6 @@ BACKENDS = [
 ]
 SPILL_DIFF = int(os.environ.get("PROXY_SPILL_DIFF", "2"))
 PREFIX_LRU_MAX = int(os.environ.get("PROXY_PREFIX_LRU_MAX", "512"))
-MODEL_EFFORT_ALIASES = {
-    "qwen4-35b-xhigh": ("qwen4-35b", "xhigh"),
-    "qwen4-35b-high": ("qwen4-35b", "high"),
-    "qwen4-35b-low": ("qwen4-35b", "low"),
-}
-
-
-def _rewrite_model_alias(body: bytes) -> bytes:
-    """Map `<model>-<effort>` aliases onto the loaded vLLM model + default reasoning_effort."""
-    if not body:
-        return body
-    try:
-        obj = json.loads(body)
-    except Exception:
-        return body
-    if not isinstance(obj, dict):
-        return body
-    alias = obj.get("model")
-    if alias not in MODEL_EFFORT_ALIASES:
-        return body
-    target_model, effort = MODEL_EFFORT_ALIASES[alias]
-    obj["model"] = target_model
-    ctk = obj.get("chat_template_kwargs")
-    if not isinstance(ctk, dict):
-        ctk = {}
-        obj["chat_template_kwargs"] = ctk
-    if "reasoning_effort" not in ctk and "reasoning_effort" not in obj:
-        ctk["reasoning_effort"] = effort
-    return json.dumps(obj, separators=(",", ":")).encode("utf-8")
 
 _lock = threading.Lock()
 _inflight = [0] * len(BACKENDS)
@@ -215,9 +184,6 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(msg)
             return
-
-        if method == "POST" and body:
-            body = _rewrite_model_alias(body)
 
         idx = _pick_backend(body) if method == "POST" else 0
         if method != "POST":
