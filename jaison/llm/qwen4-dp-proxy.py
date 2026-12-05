@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Prefix-sticky, least-in-flight HTTP reverse proxy for 2x 2-GPU llama-server DP replicas.
+"""Prefix-sticky, least-in-flight HTTP reverse proxy for 2x TP=2 DP Qwen4 replicas.
 
 Pure Python stdlib so it runs identically on host or inside the Alpine llama-swap container.
-Routes multi-turn sessions to the same replica (maximizing KV cache hits) while spilling
-over to the less-loaded replica when queue imbalance >= SPILL_DIFF.
+Pins brand-new session prefixes to the least-loaded replica in an LRU table so multi-turn
+sessions hit the same KV prefix cache without static-hash collisions at low concurrency,
+spilling to the less-loaded replica when queue imbalance >= SPILL_DIFF. Also rewrites
+effort-suffixed model aliases (e.g. `qwen4-35b-xhigh`) onto the single loaded model with
+`chat_template_kwargs.reasoning_effort` set when the caller did not specify one.
 """
 import hashlib
 import http.client
@@ -12,6 +15,7 @@ import os
 import signal
 import sys
 import threading
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LISTEN_HOST = os.environ.get("PROXY_HOST", "127.0.0.1")
@@ -22,10 +26,41 @@ BACKENDS = [
     if h.strip()
 ]
 SPILL_DIFF = int(os.environ.get("PROXY_SPILL_DIFF", "2"))
+PREFIX_LRU_MAX = int(os.environ.get("PROXY_PREFIX_LRU_MAX", "512"))
+MODEL_EFFORT_ALIASES = {
+    "qwen4-35b-xhigh": ("qwen4-35b", "xhigh"),
+    "qwen4-35b-high": ("qwen4-35b", "high"),
+    "qwen4-35b-low": ("qwen4-35b", "low"),
+}
+
+
+def _rewrite_model_alias(body: bytes) -> bytes:
+    """Map `<model>-<effort>` aliases onto the loaded vLLM model + default reasoning_effort."""
+    if not body:
+        return body
+    try:
+        obj = json.loads(body)
+    except Exception:
+        return body
+    if not isinstance(obj, dict):
+        return body
+    alias = obj.get("model")
+    if alias not in MODEL_EFFORT_ALIASES:
+        return body
+    target_model, effort = MODEL_EFFORT_ALIASES[alias]
+    obj["model"] = target_model
+    ctk = obj.get("chat_template_kwargs")
+    if not isinstance(ctk, dict):
+        ctk = {}
+        obj["chat_template_kwargs"] = ctk
+    if "reasoning_effort" not in ctk and "reasoning_effort" not in obj:
+        ctk["reasoning_effort"] = effort
+    return json.dumps(obj, separators=(",", ":")).encode("utf-8")
 
 _lock = threading.Lock()
 _inflight = [0] * len(BACKENDS)
 _rr = 0
+_prefix_map: OrderedDict[int, int] = OrderedDict()
 
 
 def _msg_text(msg) -> str:
@@ -76,9 +111,20 @@ def _pick_backend(body: bytes) -> int:
             _rr = (idx + 1) % len(BACKENDS)
             _inflight[idx] += 1
             return idx
-        pref = key % len(BACKENDS)
-        best = min(range(len(BACKENDS)), key=lambda i: _inflight[i])
-        chosen = best if (_inflight[pref] - _inflight[best]) >= SPILL_DIFF else pref
+        pref = _prefix_map.get(key)
+        if pref is None:
+            # Brand-new session prefix: assign to the least-loaded replica (round-robin tie-break)
+            # and pin it in the LRU so follow-up turns hit the same KV prefix cache without
+            # suffering 50% static-hash collisions at low concurrency (e.g. B=2).
+            chosen = min(range(len(BACKENDS)), key=lambda i: (_inflight[i], (i - _rr) % len(BACKENDS)))
+            _rr = (chosen + 1) % len(BACKENDS)
+            _prefix_map[key] = chosen
+            if len(_prefix_map) > PREFIX_LRU_MAX:
+                _prefix_map.popitem(last=False)
+        else:
+            _prefix_map.move_to_end(key)
+            best = min(range(len(BACKENDS)), key=lambda i: _inflight[i])
+            chosen = best if (_inflight[pref] - _inflight[best]) >= SPILL_DIFF else pref
         _inflight[chosen] += 1
         return chosen
 
@@ -169,6 +215,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(msg)
             return
+
+        if method == "POST" and body:
+            body = _rewrite_model_alias(body)
 
         idx = _pick_backend(body) if method == "POST" else 0
         if method != "POST":
