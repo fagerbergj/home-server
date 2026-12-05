@@ -86,3 +86,4 @@ peers:
       - qwen3.8-27b
       - hy4-flash
       - qwen4-35b
+      - inkling-2-mini

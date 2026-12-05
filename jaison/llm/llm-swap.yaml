@@ -39,6 +39,11 @@ groups:
     swap: true
     exclusive: true
     members: ["qwen4-35b"]
+  # On-demand Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision (radiance:2.5.0 2x TP=2 DP).
+  "inkling":
+    swap: true
+    exclusive: true
+    members: ["inkling-2-mini"]
 
 models:
   # Qwen3-Embedding-4B Q8 on the CPU (the cards belong to the big models); the media router reaches it through its peers list.
@@ -131,3 +136,16 @@ models:
       - "NAME=qwen4"
     cmd: ${llm_dir}/run-qwen4.sh
     cmdStop: docker stop -t 120 qwen4-0 qwen4-1
+
+  # Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision via stilldeadcode/radiance:2.5.0 (2x TP=2 DP).
+  # 2.85M bf16 KV (200k ctx), 9.7s boot, 246.7 tok/s solo, 1,005 @ B=8, 1,618.5 @ B=16 (101/stream).
+  "inkling-2-mini":
+    concurrencyLimit: 1000
+    proxy: "http://127.0.0.1:9990"
+    checkEndpoint: /health
+    ttl: 3600
+    env:
+      - "PORT=9990"
+      - "NAME=inkling"
+    cmd: ${llm_dir}/run-inkling.sh
+    cmdStop: docker stop -t 60 inkling-0 inkling-1

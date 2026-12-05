@@ -1,51 +1,60 @@
 #!/usr/bin/env bash
-# Thinking Machines Inkling-2-Mini launcher — PARKED. Taste test vs qwen3.8-27b (2026-11-21):
-# decode parity single-card (31.4 tok/s vs ~35), prefill 11-12x slower (348-383 vs 4277-4732 tok/s),
-# 4-way split costs 42% decode for capacity only, long sessions (42k) don't fit single-card q8 KV.
-# Verdict: the 3.4B-active MoE is a fit for small machines, not for this box. Weights live on the
-# media box (/mnt/media/models/huggingface/, sha256 d57542f8aea5…f45da); the llama-inkling image
-# was rmi'd — rebuild from llama.cpp master 29b52d39 (inkling2 merge) if ever revisited. No spec drafter in llama.cpp: the DSpark
-# drafter (mtp.safetensors) only runs under vLLM/SGLang.
+# Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision launcher for llama-swap via
+# stilldeadcode/radiance:2.5.0 (2x TP=2 DP across 4x R9700).
+# Runs two independent 2-GPU replicas (GPU 0,1 on :9987 + GPU 2,3 on :9988) behind the
+# prefix-sticky, least-in-flight reverse proxy on :${PORT} (default 9990).
+# Model: StillDeadcode/inkling-2-mini-iq4r-v4 (inkling-2-mini-iq4r-v4.rad, 14.43 GiB,
+# IQR-V4 4-bit trellis experts + rotated int8 attention + incoai DFlash2 + bf16 Vision tower).
+# Capacity: 2.85M lossless bf16 KV tokens (1.42M/replica, 200k/session), 6.7 GiB weights/GPU,
+# 78 GiB host RAM free, reasoning_efforts none..max + thinking_token_budget.
+# Measured 2026-12-05: 9.7s cold boot, 246.7 tok/s solo (high), 1,005 @ B=8 (125.6/stream),
+# 1,618.5 @ B=16 (101.2/stream), 85% multi-turn cache hit (0.31s TTFT @ 14.4k).
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAME="${NAME:-inkling}"
 PORT="${PORT:-9990}"
-IMAGE="${IMAGE:-llama-inkling:29b52d39}"
-HF="${HF:-/mnt/cache/huggingface}"
-QUANT="${QUANT:-Q8_0}"
-CTX="${CTX:-32768}"
-PARALLEL="${PARALLEL:-4}"
-THREADS="${THREADS:-24}"
-UB="${UB:-512}"
-KV="${KV:-q8_0}"
-# Spread across all four cards (27B-style): capacity move (bigger KV pool), not a speed move —
-# 48 all-reduces/token on 3.4B-active layers. A/B it against single-card before assuming.
-TENSOR_SPLIT="${TENSOR_SPLIT:-}"
+IMAGE="${IMAGE:-docker.io/stilldeadcode/radiance:2.5.0}"
+MODELS_DIR="${MODELS_DIR:-/mnt/cache/radiance}"
+DP_PORT0="${DP_PORT0:-9987}"
+DP_PORT1="${DP_PORT1:-9988}"
+VIDEO_GID="${VIDEO_GID:-44}"
+RENDER_GID="${RENDER_GID:-991}"
 
-S="$HF"/hub/models--ggml-org--Inkling-2-Mini-GGUF/snapshots/main
-M="/root/.cache/huggingface/hub/models--ggml-org--Inkling-2-Mini-GGUF/snapshots/main/Inkling-2-Mini-$QUANT.gguf"
-MM="/root/.cache/huggingface/hub/models--ggml-org--Inkling-2-Mini-GGUF/snapshots/main/mmproj-Inkling-2-Mini-Q8_0.gguf"
+launch_one() {
+  local cname="$1" cport="$2" cfg="$3"
+  docker rm -f "$cname" >/dev/null 2>&1 || true
+  docker run --init --name "$cname" --no-healthcheck \
+    --device /dev/kfd --device /dev/dri \
+    --group-add "$VIDEO_GID" --group-add "$RENDER_GID" \
+    --ipc=host --ulimit memlock=-1:-1 \
+    --security-opt seccomp=unconfined \
+    -v "${MODELS_DIR}:/models:ro" \
+    -v "${cfg}:/etc/radiance.yaml:ro" \
+    -p "127.0.0.1:${cport}:${cport}" \
+    "$IMAGE" \
+    --config /etc/radiance.yaml
+}
 
-ARGS=()
-[ "${NO_MM:-0}" != "1" ] && ARGS+=(--mmproj "$MM")
-[ -n "$TENSOR_SPLIT" ] && ARGS+=(--tensor-split "$TENSOR_SPLIT")
-# Splitting $EXTRA into separate CLI flags is intentional.
-# shellcheck disable=SC2206
-[ -n "${EXTRA:-}" ] && ARGS+=($EXTRA)
+C0="${NAME}-0"
+C1="${NAME}-1"
+cleanup() {
+  docker logs "$C0" > /tmp/inkling-0-last.log 2>&1 || true
+  docker logs "$C1" > /tmp/inkling-1-last.log 2>&1 || true
+  docker stop -t 60 "$C0" "$C1" >/dev/null 2>&1 || true
+  docker rm -f "$C0" "$C1" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT INT TERM
 
-GPUPIN=(-e HIP_VISIBLE_DEVICES=0)   # single-card default; the split A/B needs all four visible
-[ -n "$TENSOR_SPLIT" ] && GPUPIN=()
+launch_one "$C0" "$DP_PORT0" "${SCRIPT_DIR}/inkling/radiance-0.yaml" >/tmp/inkling-0.out 2>&1 &
+PID0=$!
+launch_one "$C1" "$DP_PORT1" "${SCRIPT_DIR}/inkling/radiance-1.yaml" >/tmp/inkling-1.out 2>&1 &
+PID1=$!
 
-docker rm -f "$NAME" >/dev/null 2>&1 || true
-trap 'docker logs "$NAME" > /tmp/inkling-last.log 2>&1; docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT INT TERM
+PROXY_HOST=127.0.0.1 PROXY_PORT="$PORT" PROXY_BACKENDS="127.0.0.1:${DP_PORT0},127.0.0.1:${DP_PORT1}" \
+  python3 "$SCRIPT_DIR/qwen4-dp-proxy.py" &
+PPID_PROXY=$!
 
-docker run --init --name "$NAME" --no-healthcheck \
-  --device /dev/kfd --device /dev/dri --group-add video --group-add 991 --ipc=host --shm-size 8g \
-  -e HF_HUB_OFFLINE=1 -e GPU_MAX_HW_QUEUES=1 "${GPUPIN[@]}" \
-  -v "$HF":/root/.cache/huggingface:ro -p "127.0.0.1:${PORT}:${PORT}" \
-  "$IMAGE" \
-  -m "$M" --load-mode mmap --lazy-mode on --no-host \
-  --jinja --reasoning-format deepseek --temp 0.7 \
-  -fa on "${ARGS[@]}" \
-  --cache-type-k "$KV" --cache-type-v "$KV" --metrics --host 0.0.0.0 \
-  -c "$CTX" --parallel "$PARALLEL" -t "$THREADS" -ub "$UB" -b 2048 --port "$PORT"
+wait -n "$PID0" "$PID1" "$PPID_PROXY" || true
+kill "$PPID_PROXY" 2>/dev/null || true
+wait "$PPID_PROXY" 2>/dev/null || true

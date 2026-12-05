@@ -1,0 +1,22 @@
+# Radiance 2.5.0 replica 0 (cards 0,1) for Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision.
+server:
+  host: 0.0.0.0
+  port: 9987
+  log: info
+  read-timeout: 300
+  write-timeout: 1800
+cards: [0, 1]
+models:
+  inkling-2-mini:
+    model: /models/inkling-2-mini-iq4r-v4.rad
+    tp: 2
+    max-num-seqs: 16
+    max-model-len: 200000
+    kv-cache-dtype: bf16
+    embedding-placement: ram
+    vision-tower-placement: ram
+    num-speculative-tokens: 7
+    draft-window: adaptive
+    checkpoint-slots: 48
+    checkpoint-draft-window: true
+    prefix-resume: nearest
