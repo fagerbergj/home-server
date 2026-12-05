@@ -14,7 +14,7 @@ images: strata-image
 	docker pull docker.io/stilldeadcode/vllm-radiance:0.9.3
 
 strata-image:
-	docker build -f strata.Dockerfile -t strata-server:0.2.23 .
+	docker build -f strata.Dockerfile -t strata-server:0.2.28 .
 
 # llama.cpp + a model's patch series (upstream/patched.Dockerfile); ccache shares ggml-hip between them.
 # Opt-in targets for cold-storage / fallback models; dry-run patches before bumping base commits.

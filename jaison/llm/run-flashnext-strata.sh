@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Qwen3.8-Flash-Next launcher for llama-swap via Strata v0.2.23 / engine 0.1.69 (strata-split-4-amd + DFlash2 + GPU Vision).
+# Qwen3.8-Flash-Next launcher for llama-swap via Strata v0.2.28 / engine 0.1.73 (strata-split-4-amd + DFlash2 + GPU Vision).
 # 4x Radeon AI PRO R9700 (gfx1201) all-cards split: Unsloth UD-Q4_K_XL experts in VRAM (~26 GiB/card),
 # 29.5 GB PLE/embeddings in RAM (~12 GB total RAM used), INT8 KV pool ~416k tokens (262k ctx, 8 lanes) +
 # 16 GiB RAM conversation park cache. Measured 2026-11-22: 199.6 tok/s coding decode, 163.9 tok/s tools,
@@ -9,7 +9,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAME="${NAME:-flash-next}"
 PORT="${PORT:-9994}"
-IMAGE="${IMAGE:-strata-server:0.2.23}"
+IMAGE="${IMAGE:-strata-server:0.2.28}"
 STRATA_DIR="${STRATA_DIR:-/mnt/cache/strata}"
 HF="${HF:-/mnt/cache/huggingface}"
 MODEL_SUB="${MODEL_SUB:-hub/qwen3.8-flash-next-q4xl}"
