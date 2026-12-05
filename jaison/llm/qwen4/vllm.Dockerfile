@@ -3,6 +3,7 @@
 #    from the image's public base commit (5aea30579) targeting RDNA4 gfx1201 (Radeon AI PRO R9700).
 # 2. Applies 01-shared-ple-mmap.patch so co-located 2x TP=2 DP replicas share a single 20 GiB
 #    tmpfs-backed FP8 PLE table via MAP_SHARED + hipHostRegister instead of duplicating 80 GiB RAM.
+# 3. Adds an R9700-tuned E=256,N=256 fp8_w8a8 fused-MoE Triton config (block_shape=[128,128]).
 ARG BASE_IMAGE=vllm/vllm-openai-rocm:qwen4
 ARG VLLM_BASE_COMMIT=5aea30579ad672c3c35be43112b7a1f7b293a09e
 ARG MAX_JOBS=32
@@ -36,3 +37,4 @@ RUN set -eu \
     && patch -p0 --no-backup-if-mismatch -i /tmp/01-shared-ple-mmap.patch ngram_embedding.py \
     && python3 -m py_compile ngram_embedding.py \
     && rm -f /tmp/01-shared-ple-mmap.patch
+COPY qwen4/moe-configs/ /usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/fused_moe/configs/

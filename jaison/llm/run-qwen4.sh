@@ -5,9 +5,12 @@
 # Both replicas share a single 20 GiB tmpfs-backed FP8 PLE table (/dev/shm/qwen4-ple -> /ple-shared)
 # via 01-shared-ple-mmap.patch so all 4 GPUs fit in ~97 GiB RAM (25 GiB free) with isolated per-container
 # /dev/shm (preventing RCCL SHM PID collisions).
-# Capacity: 1.06M FP8 KV tokens (532k/replica, 262k/session), MTP=3, native Qwen4 tokenizer/tool/reasoning
-# parsers + GPU Vision. Measured 2026-12-04: 101.8 tok/s solo, 332 tok/s @ B=8, 499 @ B=16, 649 @ B=24,
-# 881.3 tok/s @ B=32 (29.5/stream), 8,566 tok/s 2x12k prefill.
+# Capacity: 556k bf16 KV tokens (278k/replica, 262k/session), MTP=3 + index_share_for_mtp_iteration,
+# R9700-tuned E=256,N=256 FP8 MoE Triton config, --enable-prompt-tokens-details, native Qwen4
+# tokenizer/tool/reasoning parsers + GPU Vision. Default reasoning_effort=high (qwen4-35b-xhigh
+# alias injects xhigh via qwen4-dp-proxy.py on the same loaded containers).
+# Measured 2026-12-05: 98.2 tok/s solo, 390.7 @ B=8, 580.5 @ B=16 (44.5/stream);
+# prod evals: 8/8 contracts-core (high, 1.000), 4/4 sleeper-lineup (1.000), 18/18 reviewer-core (xhigh, 9/9 caught, 0 false blocks).
 # See run-qwen4-llamacpp.sh for the 8s-boot llama.cpp Q8_0 fallback.
 set -euo pipefail
 
@@ -20,6 +23,10 @@ CACHE_DIR="${CACHE_DIR:-/mnt/cache/vllm/cache-qwen4}"
 PLE_SHM_DIR="${PLE_SHM_DIR:-/dev/shm/qwen4-ple}"
 MAXLEN="${MAXLEN:-262144}"
 MTP_TOKENS="${MTP_TOKENS:-3}"
+KV_CACHE_DTYPE="${KV_CACHE_DTYPE:-auto}"
+INDEXER_KV_DTYPE="${INDEXER_KV_DTYPE:-auto}"
+GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.94}"
+REASONING_EFFORT="${REASONING_EFFORT:-high}"
 DP_PORT0="${DP_PORT0:-9997}"
 DP_PORT1="${DP_PORT1:-9998}"
 
@@ -46,15 +53,18 @@ launch_one() {
     --served-model-name qwen4-35b \
     --trust-remote-code \
     --enable-prefix-caching \
+    --enable-prompt-tokens-details \
     --tensor-parallel-size 2 \
     --disable-custom-all-reduce \
+    --gpu-memory-utilization "$GPU_MEM_UTIL" \
     --max-model-len "$MAXLEN" \
-    --kv-cache-dtype fp8 \
-    --attention-config.indexer_kv_dtype fp8 \
+    --kv-cache-dtype "$KV_CACHE_DTYPE" \
+    --attention-config.indexer_kv_dtype "$INDEXER_KV_DTYPE" \
     --enable-auto-tool-choice \
     --tool-call-parser qwen4 \
     --reasoning-parser qwen4 \
-    --speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${MTP_TOKENS}}" \
+    --default-chat-template-kwargs "{\"reasoning_effort\":\"${REASONING_EFFORT}\"}" \
+    --speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${MTP_TOKENS},\"index_share_for_mtp_iteration\":true}" \
     --port "$cport" --host 0.0.0.0
 }
 
