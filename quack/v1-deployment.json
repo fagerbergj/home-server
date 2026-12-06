@@ -84,7 +84,7 @@
       }
     }
   },
-  "defaultModel": "local/hy4-flash",
+  "defaultModel": "local/qwen4-35b",
   "extensions": {
     "github": {
       "settings": {
