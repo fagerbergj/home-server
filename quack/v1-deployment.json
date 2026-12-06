@@ -49,6 +49,17 @@
             "cacheRead": 0.003
           }
         },
+        "inkling-2-mini": {
+          "contextWindow": 200000,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "images": true,
+          "price": {
+            "input": 0.04,
+            "output": 0.24,
+            "cacheRead": 0.002
+          }
+        },
         "qwen3-omni-30b": {
           "contextWindow": 32768,
           "maxTokens": 4096,
