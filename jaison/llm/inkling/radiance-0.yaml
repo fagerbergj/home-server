@@ -1,4 +1,4 @@
-# Radiance 2.5.0 replica 0 (cards 0,1) for Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision.
+# Radiance 2.6.0 replica 0 (cards 0,1) for Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision.
 server:
   host: 0.0.0.0
   port: 9987

@@ -34,12 +34,12 @@ groups:
     swap: true
     exclusive: true
     members: ["hy4-flash"]
-  # Resident default: Qwen4-35B-A3B IQ8R + DFlash2 (radiance:2.5.0 2x TP=2 DP, 2.37M bf16 KV, 1,368 tok/s @ B=16).
+  # Resident default: Qwen4-35B-A3B IQ8R + DFlash2 (radiance:2.6.0 2x TP=2 DP, 2.37M bf16 KV, 1,368 tok/s @ B=16).
   "qwen4":
     swap: false
     exclusive: true
     members: ["qwen4-35b"]
-  # On-demand Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision (radiance:2.5.0 2x TP=2 DP).
+  # On-demand Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision (radiance:2.6.0 2x TP=2 DP).
   "inkling":
     swap: true
     exclusive: true
@@ -120,7 +120,7 @@ models:
     cmd: ${llm_dir}/run-hy4-strata.sh
     cmdStop: docker stop -t 60 hy4
 
-  # Qwen4-35B-A3B IQ8R + DFlash2 via stilldeadcode/radiance:2.5.0 (2x TP=2 DP behind LRU prefix-sticky proxy, Vision).
+  # Qwen4-35B-A3B IQ8R + DFlash2 via stilldeadcode/radiance:2.6.0 (2x TP=2 DP behind LRU prefix-sticky proxy, Vision).
   # 2.37M lossless bf16 KV (1.186M/replica, 262k/session), 48 checkpoint slots/replica, prefix-resume: nearest,
   # native Qwen4 tool/reasoning parsers + OpenAI reasoning_effort (default high; clients override per request).
   # Measured 2026-12-05: 17.4s cold boot, 221-233 tok/s solo (high), 1,009 @ B=8, 1,368 @ B=16;
@@ -137,7 +137,7 @@ models:
     cmd: ${llm_dir}/run-qwen4.sh
     cmdStop: docker stop -t 120 qwen4-0 qwen4-1
 
-  # Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision via stilldeadcode/radiance:2.5.0 (2x TP=2 DP).
+  # Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision via stilldeadcode/radiance:2.6.0 (2x TP=2 DP).
   # 2.85M bf16 KV (200k ctx), 9.7s boot, 246.7 tok/s solo, 1,005 @ B=8, 1,618.5 @ B=16 (101/stream).
   "inkling-2-mini":
     concurrencyLimit: 1000

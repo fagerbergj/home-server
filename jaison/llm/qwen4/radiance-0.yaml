@@ -1,4 +1,4 @@
-# Radiance 2.5.0 replica 0 (cards 0,1) for Qwen4-35B-A3B IQ8R + DFlash2.
+# Radiance 2.6.0 replica 0 (cards 0,1) for Qwen4-35B-A3B IQ8R + DFlash2.
 server:
   host: 0.0.0.0
   port: 9997

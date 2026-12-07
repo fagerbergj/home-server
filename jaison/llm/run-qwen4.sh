@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Qwen4-35B-A3B IQ8R + DFlash2 launcher for llama-swap via stilldeadcode/radiance:2.5.0 (2x TP=2 DP).
+# Qwen4-35B-A3B IQ8R + DFlash2 launcher for llama-swap via stilldeadcode/radiance:2.6.0 (2x TP=2 DP).
 # Runs two independent 2-GPU replicas (GPU 0,1 on :9997 + GPU 2,3 on :9998) behind the
 # prefix-sticky, least-in-flight reverse proxy on :${PORT} (default 9992).
 # Model: StillDeadcode/qwen4-35b-a3b-iq8r-rtn (qwen4-35b-a3b-iq8r-df2.rad, BF16 -> Hadamard-rotated INT8
@@ -16,11 +16,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAME="${NAME:-qwen4}"
 PORT="${PORT:-9992}"
-IMAGE="${IMAGE:-docker.io/stilldeadcode/radiance:2.5.0}"
+IMAGE="${IMAGE:-docker.io/stilldeadcode/radiance:2.6.0}"
 MODELS_DIR="${MODELS_DIR:-/mnt/cache/radiance}"
 DP_PORT0="${DP_PORT0:-9997}"
 DP_PORT1="${DP_PORT1:-9998}"
-# Numeric GIDs for video (44) and render (991) since radiance:2.5.0 is minimal without /etc/group names.
+# Numeric GIDs for video (44) and render (991) since radiance:2.6.0 is minimal without /etc/group names.
 VIDEO_GID="${VIDEO_GID:-44}"
 RENDER_GID="${RENDER_GID:-991}"
 

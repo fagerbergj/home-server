@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision launcher for llama-swap via
-# stilldeadcode/radiance:2.5.0 (2x TP=2 DP across 4x R9700).
+# stilldeadcode/radiance:2.6.0 (2x TP=2 DP across 4x R9700).
 # Runs two independent 2-GPU replicas (GPU 0,1 on :9987 + GPU 2,3 on :9988) behind the
 # prefix-sticky, least-in-flight reverse proxy on :${PORT} (default 9990).
 # Model: StillDeadcode/inkling-2-mini-iq4r-v4 (inkling-2-mini-iq4r-v4.rad, 14.43 GiB,
@@ -14,7 +14,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAME="${NAME:-inkling}"
 PORT="${PORT:-9990}"
-IMAGE="${IMAGE:-docker.io/stilldeadcode/radiance:2.5.0}"
+IMAGE="${IMAGE:-docker.io/stilldeadcode/radiance:2.6.0}"
 MODELS_DIR="${MODELS_DIR:-/mnt/cache/radiance}"
 DP_PORT0="${DP_PORT0:-9987}"
 DP_PORT1="${DP_PORT1:-9988}"
