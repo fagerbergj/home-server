@@ -22,7 +22,7 @@ services:
   # only because phase3-gpu.sh pins the cards' power/control=on; polling a
   # runtime-suspended R9700 is what hung the media box on 2026-08-29.
   amd-exporter:
-    image: rocm/device-metrics-exporter:v1.5.1
+    image: rocm/device-metrics-exporter:v1.5.4
     container_name: amd-exporter
     devices:
       - /dev/kfd
