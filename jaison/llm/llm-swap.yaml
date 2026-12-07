@@ -34,7 +34,7 @@ groups:
     swap: true
     exclusive: true
     members: ["hy4-flash"]
-  # Resident default: Qwen4-35B-A3B IQ8R + DFlash2 (radiance:2.6.0 2x TP=2 DP, 2.37M bf16 KV, 1,368 tok/s @ B=16).
+  # Resident default: Qwen4-35B-A3B IQ8R-V4 + DFlash2 (radiance:2.6.0 2x TP=2 DP, spec=3, 2.28M bf16 KV, 1,721 tok/s @ B=16).
   "qwen4":
     swap: false
     exclusive: true
@@ -120,11 +120,10 @@ models:
     cmd: ${llm_dir}/run-hy4-strata.sh
     cmdStop: docker stop -t 60 hy4
 
-  # Qwen4-35B-A3B IQ8R + DFlash2 via stilldeadcode/radiance:2.6.0 (2x TP=2 DP behind LRU prefix-sticky proxy, Vision).
-  # 2.37M lossless bf16 KV (1.186M/replica, 262k/session), 48 checkpoint slots/replica, prefix-resume: nearest,
-  # native Qwen4 tool/reasoning parsers + OpenAI reasoning_effort (default high; clients override per request).
-  # Measured 2026-12-05: 17.4s cold boot, 221-233 tok/s solo (high), 1,009 @ B=8, 1,368 @ B=16;
-  # prod evals: 4/4 sleeper (19.5s p50), 8/8 contracts (171.6 tok/s), 16/18 reviewer xhigh (0.9275, 0 FB, 96.9% cache).
+  # Qwen4-35B-A3B IQ8R-V4 + DFlash2 via stilldeadcode/radiance:2.6.0 (2x TP=2 DP behind LRU prefix-sticky proxy, Vision).
+  # 2.28M lossless bf16 KV (1.140M/replica, 262k/session), 48 checkpoint slots/replica, prefix-resume: nearest,
+  # num-speculative-tokens: 3, native Qwen4 tool/reasoning parsers + OpenAI reasoning_effort (default high).
+  # Measured 2026-12-07: 19.4s cold boot, 254 tok/s solo (high) / 303 (none), 1,157 @ B=8, 1,721 @ B=16.
   "qwen4-35b":
     concurrencyLimit: 1000
     proxy: "http://127.0.0.1:9992"

@@ -1,4 +1,4 @@
-# Radiance 2.6.0 replica 1 (cards 2,3) for Qwen4-35B-A3B IQ8R + DFlash2.
+# Radiance 2.6.0 replica 1 (cards 2,3) for Qwen4-35B-A3B IQ8R-V4 + DFlash2.
 server:
   host: 0.0.0.0
   port: 9998
@@ -8,7 +8,7 @@ server:
 cards: [2, 3]
 models:
   qwen4-35b:
-    model: /models/qwen4-35b-a3b-iq8r-df2.rad
+    model: /models/qwen4-35b-a3b-iq8r-v4-df2.rad
     tp: 2
     max-num-seqs: 16
     max-model-len: 262144
@@ -20,3 +20,4 @@ models:
     checkpoint-draft-window: true
     prefix-resume: nearest
     reasoning-effort: high
+    num-speculative-tokens: 3

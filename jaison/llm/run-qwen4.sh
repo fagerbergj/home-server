@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Qwen4-35B-A3B IQ8R + DFlash2 launcher for llama-swap via stilldeadcode/radiance:2.6.0 (2x TP=2 DP).
+# Qwen4-35B-A3B IQ8R-V4 + DFlash2 launcher for llama-swap via stilldeadcode/radiance:2.6.0 (2x TP=2 DP).
 # Runs two independent 2-GPU replicas (GPU 0,1 on :9997 + GPU 2,3 on :9998) behind the
 # prefix-sticky, least-in-flight reverse proxy on :${PORT} (default 9992).
-# Model: StillDeadcode/qwen4-35b-a3b-iq8r-rtn (qwen4-35b-a3b-iq8r-df2.rad, BF16 -> Hadamard-rotated INT8
-# + RadixArk DFlash2 block-diffusion drafter + bf16 Vision tower) on native RDNA4 AQL kernels (libr4d).
-# Capacity: 2.37M lossless bf16 KV tokens (1.186M/replica, 262k/session), 48 linear-state checkpoint slots/replica,
+# Model: StillDeadcode/qwen4-35b-a3b-iqr-v4 (qwen4-35b-a3b-iq8r-v4-df2.rad, GPTQ IQR-V4 trellis +
+# pure BF16 hyper-connections/PLE/32 super-outlier experts + MXFP4/2-bit RadixArk DFlash2 + bf16 Vision)
+# on native RDNA4 AQL kernels (libr4d) with num-speculative-tokens=3 (4-row verify avoids 256E MoE fan-out).
+# Capacity: 2.28M lossless bf16 KV tokens (1.140M/replica, 262k/session), 48 linear-state checkpoint slots/replica,
 # prefix-resume: nearest (97.3% warm cache hit), default reasoning_effort=high (clients override per request).
-# Measured 2026-12-05: 17.4s cold boot (both), 221-233 tok/s solo (high) / 385 tok/s (none),
-# 1,008.6 agg tok/s @ B=8 (126/stream), 1,368.2 agg tok/s @ B=16 (85.5/stream);
-# prod evals: 4/4 sleeper (19.5s p50, 2.28x vs vLLM), 8/8 contracts (171.6 tok/s, 2.48x p50),
-# 16/18 reviewer-v3 xhigh (0.9275, 0 FB, 89.5 tok/s, 2.14x p50, 96.94% cache).
+# Measured 2026-12-07 (iq8r-v4, spec=3): 19.4s cold boot (both), 254 tok/s solo (high) / 303 tok/s (none),
+# 697 agg @ B=4, 1,157 agg tok/s @ B=8 (145/stream), 1,721 agg tok/s @ B=16 (108/stream).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
