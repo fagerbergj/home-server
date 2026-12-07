@@ -10,7 +10,6 @@ One `llm-swap` container (llama-swap) owns all four R9700s. It does not run any 
 | `llm-swap.Dockerfile` | `docker:cli` + bash/python3 + SHA256-verified llama-swap binary. No GPU libraries; those live in the runtime images. |
 | `llm-swap.yaml` | Model table, groups, startup preloads, and per-model `cmd` / `cmdStop`. Bind-mount paths inside cmds are **host** paths because the daemon resolves them. |
 | `run-flashnext-strata.sh` | Resident `qwen3.8-flash-next` launcher (Strata v0.2.19 + `strata-split-4-amd-dflash2` wrapper + `--ulimit memlock=-1:-1`). |
-| `run-flashnext-rdna.sh` | Drop-in `llama-cpp-rdna-boosts` launcher for `qwen3.8-flash-next` (524k unified `q8_0` KV, 8 slots × 262k, GPU vision, strict greedy purity). |
 | `run-jaison.sh` | vLLM launcher for `qwen3.8-27b` (using offline-merged `qwen3.8-27b-super-fp8` via `merge-lora-fp8.py`). |
 | `run-hy4-strata.sh` | Active Hy4-flash launcher via Strata (`strata-hy4 0.1.67` rx9070 HIP, 4-GPU expert-parallel SQ-128 in VRAM, DFly2, GPU vision, 262k FP16 KV, 32 GiB RAM Engram LRU). |
 | `run-hy4.sh` | Cold-storage llama.cpp Hy4-flash fallback (`2a335259` + `hy4/patches/`). |
@@ -30,7 +29,7 @@ One `llm-swap` container (llama-swap) owns all four R9700s. It does not run any 
 
 Runtime details:
 
-- `qwen3.8-flash-next` — Strata v0.2.19 with the tracked `strata-split-4-amd-dflash2` wrapper, `--ulimit memlock=-1:-1` (locks 29.5 GB word/PLE tables in RAM), 416k INT8 KV pool + 16 GiB RAM conversation park cache, ~28 s cold boot, **8 concurrent lanes** (188.9 tok/s 4-way agg). (`run-flashnext-rdna.sh` is an alternative on `llama-cpp-rdna-boosts` with 524k unified `q8_0` KV across 8 × 262k slots, 3,405 tok/s prefill, 83.1 tok/s decode without drafter, strict greedy purity.)
+- `qwen3.8-flash-next` — Strata v0.2.19 with the tracked `strata-split-4-amd-dflash2` wrapper, `--ulimit memlock=-1:-1` (locks 29.5 GB word/PLE tables in RAM), 416k INT8 KV pool + 16 GiB RAM conversation park cache, ~28 s cold boot, **8 concurrent lanes** (188.9 tok/s 4-way agg).
 - `qwen3.8-27b` — `harness-hub/Qwen3.8-27B-super-adapter` offline-merged into Qwen block-FP8 (`merge-lora-fp8.py`, max FP8 rel err 0.0021) + DFlash2 int4 draft, 262k context, 6 sequences, 1.18M bf16 KV (4.50× @ 262k), **131.1 tok/s** single-stream decode (up from 73 tok/s with runtime LoRA). ~2.5 min warm boot.
 - `hy4-flash` — Tencent Hy4-flash 220B/A11B via `strata-hy4 0.1.67` (`rx9070` HIP, 4-GPU expert-parallel `p2p=3/3`), `Hy4-Flash-SQ-128.strata` 100% in VRAM (`28–31 GB/card`), `Hy4-Flash-Engram-Q8.strata` behind a 32 GiB RAM LRU, DFly2, GPU vision, 262k FP16 KV: **66.3 / 65.7 / 71.2 tok/s** decode @ 0k/8k/32k, **~2,000 tok/s** prefill, 31 s cold boot (single-stream; 1 request at a time).
 

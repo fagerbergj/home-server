@@ -10,7 +10,6 @@
 # 1,008.6 agg tok/s @ B=8 (126/stream), 1,368.2 agg tok/s @ B=16 (85.5/stream);
 # prod evals: 4/4 sleeper (19.5s p50, 2.28x vs vLLM), 8/8 contracts (171.6 tok/s, 2.48x p50),
 # 16/18 reviewer-v3 xhigh (0.9275, 0 FB, 89.5 tok/s, 2.14x p50, 96.94% cache).
-# Fallbacks: run-qwen4-vllm.sh (vLLM FP8 2x TP=2), run-qwen4-llamacpp.sh (llama.cpp Q8_0).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -125,7 +125,6 @@ models:
   # native Qwen4 tool/reasoning parsers + OpenAI reasoning_effort (default high; clients override per request).
   # Measured 2026-12-05: 17.4s cold boot, 221-233 tok/s solo (high), 1,009 @ B=8, 1,368 @ B=16;
   # prod evals: 4/4 sleeper (19.5s p50), 8/8 contracts (171.6 tok/s), 16/18 reviewer xhigh (0.9275, 0 FB, 96.9% cache).
-  # Fallbacks: run-qwen4-vllm.sh (vLLM FP8 2x TP=2), run-qwen4-llamacpp.sh (llama.cpp Q8_0).
   "qwen4-35b":
     concurrencyLimit: 1000
     proxy: "http://127.0.0.1:9992"
