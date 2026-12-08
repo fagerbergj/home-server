@@ -103,7 +103,16 @@
     },
     "schedules": {
       "settings": {
-        "retentionSweep": true
+        "retentionSweep": true,
+        "jobs": {
+          "daily-briefing": {
+            "agent": "daily-briefing",
+            "cron": "0 7 * * *",
+            "tz": "America/Chicago",
+            "sessionKey": "briefing:daily",
+            "input": "Prepare today's daily life briefing: calendar, unanswered texts, actionable inbox emails, and forgotten todos/deadlines."
+          }
+        }
       }
     },
     "capacity": {},
@@ -125,6 +134,7 @@
       "settings": {
         "publicBaseUrl": "https://quack.jasonfagerberg.duckdns.org"
       }
-    }
+    },
+    "messages": {}
   }
 }
