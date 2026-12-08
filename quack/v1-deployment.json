@@ -120,6 +120,11 @@
         "embedModel": "qwen3-embed",
         "maxConcurrency": 2
       }
+    },
+    "google": {
+      "settings": {
+        "publicBaseUrl": "https://quack.jasonfagerberg.duckdns.org"
+      }
     }
   }
 }
