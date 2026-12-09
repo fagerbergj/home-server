@@ -9,7 +9,7 @@
 # the rest of the UI/API sits behind Authentik. Reuses llm-swap + qdrant from the
 # `llm` compose via the external llm_default network. Brings its own postgres.
 # quack-v1, the docker gate and the session image move together: a gate on another image refuses every create.
-x-quack-v1-image: &quack-v1-image ghcr.io/fagerbergj/quack:v1-8bccb7f96185e81de0ba3436d45e378dde0f92fc
+x-quack-v1-image: &quack-v1-image ghcr.io/fagerbergj/quack:v1-a4a70ca01568159d6c83d4281f4188e9478bc340
 x-session-containers: &session-containers
   QUACK_SESSION_IMAGE: *quack-v1-image
   QUACK_SESSION_RUNTIME: runsc
@@ -159,8 +159,6 @@ services:
       RMFAKECLOUD_PASSWORD: ${RMFAKECLOUD_PASSWORD}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      GMESSAGES_URL: http://quack-gmessages:8090
-      GMESSAGES_TOKEN: ${QUACK_V1_SERVICE_TOKEN}
       # llm-swap doesn't auth, but a provider needs a key set to be used.
       QUACK_LOCAL_API_KEY: none
       QUACK_CLEF_API_KEY: none
@@ -255,29 +253,10 @@ services:
   quack-v1-init:
     image: alpine
     # A full chown walks every session and held each deploy for minutes; the app writes as 1000, so an owned root means an owned tree.
-    command: ["sh", "-c", "for d in /data /gmessages; do [ \"$$(stat -c %u $$d)\" = 1000 ] || chown -R 1000:1000 $$d; done"]
+    command: ["sh", "-c", "[ \"$$(stat -c %u /data)\" = 1000 ] || chown -R 1000:1000 /data"]
     volumes:
       - quack-v1-data:/data
-      - quack-gmessages-data:/gmessages
     restart: "no"
-
-  # Read-only Android Google Messages (SMS + RCS) sync sidecar using mautrix-gmessages/pkg/libgm.
-  quack-gmessages:
-    build: ./gmessages
-    container_name: quack-gmessages
-    init: true
-    environment:
-      PORT: "8090"
-      DATA_DIR: /data
-      GMESSAGES_TOKEN: ${QUACK_V1_SERVICE_TOKEN}
-    volumes:
-      - quack-gmessages-data:/data
-    depends_on:
-      quack-v1-init:
-        condition: service_completed_successfully
-    networks: [default]
-    labels: ["traefik.enable=false"]
-    restart: unless-stopped
 
   # v0's database; v1 keeps its stores under quack-v1-data.
   quack-postgres:
@@ -337,6 +316,5 @@ volumes:
   quack-v1-data:
   quack-v1-services-data:
   quack-v1-github-data:
-  quack-gmessages-data:
   quack-toolchains:
     external: true
