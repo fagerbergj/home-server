@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,6 +39,39 @@ func NewHandler(store *Store, bridge BridgeController, token string, now func() 
 	}))
 
 	mux.HandleFunc("POST /pair/start", authed(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, 64*1024+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "failed to read request body")
+			return
+		}
+		if len(rawBody) > 64*1024 {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		trimmed := bytes.TrimSpace(rawBody)
+		if len(trimmed) > 0 {
+			var body struct {
+				Cookies json.RawMessage `json:"cookies"`
+			}
+			if err := json.Unmarshal(trimmed, &body); err != nil {
+				writeError(w, http.StatusBadRequest, "malformed JSON body")
+				return
+			}
+			if len(bytes.TrimSpace(body.Cookies)) > 0 && string(bytes.TrimSpace(body.Cookies)) != "null" {
+				cookies, err := decodeCookiesField(body.Cookies)
+				if err != nil {
+					writeError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				st, err := bridge.StartGooglePairing(r.Context(), cookies)
+				if err != nil {
+					writeError(w, http.StatusBadGateway, err.Error())
+					return
+				}
+				writeJSON(w, http.StatusOK, st)
+				return
+			}
+		}
 		st, err := bridge.StartPairing(r.Context())
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
@@ -135,6 +170,22 @@ func NewHandler(store *Store, bridge BridgeController, token string, now func() 
 	}))
 
 	return mux
+}
+
+func decodeCookiesField(raw json.RawMessage) (map[string]string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil, err
+		}
+		return ParseGoogleCookies(s)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return nil, err
+	}
+	return ValidateGoogleCookies(m)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

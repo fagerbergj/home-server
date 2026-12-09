@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,8 +17,19 @@ type fakeBridge struct {
 func (f *fakeBridge) Status() Status { return f.st }
 func (f *fakeBridge) StartPairing(context.Context) (Status, error) {
 	f.st.State = "pairing"
+	f.st.PairingMode = "qr"
 	f.st.QRURL = "https://support.google.com/messages/?p=web_computer#?c=test"
 	f.st.QRPngDataURL = "data:image/png;base64,abc"
+	return f.st, nil
+}
+func (f *fakeBridge) StartGooglePairing(_ context.Context, cookies map[string]string) (Status, error) {
+	f.st.State = "pairing"
+	f.st.PairingMode = "google"
+	f.st.PairingEmoji = "🦊"
+	f.st.PairingEmojiURL = "https://fonts.gstatic.com/s/e/notoemoji/latest/1f98a/emoji.svg"
+	f.st.QRURL = ""
+	f.st.QRPngDataURL = ""
+	_ = cookies
 	return f.st, nil
 }
 func (f *fakeBridge) CancelPairing() Status {
@@ -70,6 +82,29 @@ func TestHTTPAuthAndEndpoints(t *testing.T) {
 	var got Status
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.State != "pairing" || got.QRPngDataURL == "" {
 		t.Fatalf("unexpected pairing status: %+v err=%v", got, err)
+	}
+
+	// Start Google Account + emoji pairing with pasted cURL cookies.
+	req = httptest.NewRequest(http.MethodPost, "/pair/start", strings.NewReader(`{"cookies":"Cookie: SID=s1; HSID=h1; SSID=ss1; OSID=o1; APISID=a1; SAPISID=sa1"}`))
+	req.Header.Set("Authorization", "Bearer secret-token")
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("google pair/start expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var gotEmoji Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &gotEmoji); err != nil || gotEmoji.PairingMode != "google" || gotEmoji.PairingEmoji != "🦊" {
+		t.Fatalf("unexpected google pairing status: %+v err=%v", gotEmoji, err)
+	}
+
+	// Missing required cookies returns 400.
+	req = httptest.NewRequest(http.MethodPost, "/pair/start", strings.NewReader(`{"cookies":"SID=only"}`))
+	req.Header.Set("Authorization", "Bearer secret-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cookies expected 400, got %d", rec.Code)
 	}
 
 	// Unanswered endpoint returns Sam's thread.

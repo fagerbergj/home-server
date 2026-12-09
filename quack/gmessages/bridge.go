@@ -22,6 +22,9 @@ import (
 
 type Status struct {
 	State             string `json:"state"`
+	PairingMode       string `json:"pairingMode,omitempty"`
+	PairingEmoji      string `json:"pairingEmoji,omitempty"`
+	PairingEmojiURL   string `json:"pairingEmojiUrl,omitempty"`
 	QRURL             string `json:"qrUrl,omitempty"`
 	QRPngDataURL      string `json:"qrPngDataUrl,omitempty"`
 	PhoneID           string `json:"phoneId,omitempty"`
@@ -36,6 +39,7 @@ type Status struct {
 type BridgeController interface {
 	Status() Status
 	StartPairing(ctx context.Context) (Status, error)
+	StartGooglePairing(ctx context.Context, cookies map[string]string) (Status, error)
 	CancelPairing() Status
 	Disconnect(ctx context.Context, clearData bool) (Status, error)
 	SyncNow(ctx context.Context) (int, int, error)
@@ -50,6 +54,10 @@ type Bridge struct {
 	cli             *libgm.Client
 	auth            *libgm.AuthData
 	state           string
+	pairingMode     string
+	pairingEmoji    string
+	pairingEmojiURL string
+	gaiaSession     *libgm.PairingSession
 	qrURL           string
 	qrPngDataURL    string
 	phoneID         string
@@ -136,6 +144,9 @@ func (b *Bridge) Status() Status {
 	defer b.mu.Unlock()
 	st := Status{
 		State:             b.state,
+		PairingMode:       b.pairingMode,
+		PairingEmoji:      b.pairingEmoji,
+		PairingEmojiURL:   b.pairingEmojiURL,
 		QRURL:             b.qrURL,
 		QRPngDataURL:      b.qrPngDataURL,
 		PhoneID:           b.phoneID,
@@ -175,6 +186,10 @@ func (b *Bridge) StartPairing(ctx context.Context) (Status, error) {
 	b.auth = auth
 	b.cli = cli
 	b.state = "pairing"
+	b.pairingMode = "qr"
+	b.pairingEmoji = ""
+	b.pairingEmojiURL = ""
+	b.gaiaSession = nil
 	b.lastErr = ""
 	b.qrURL = ""
 	b.qrPngDataURL = ""
@@ -188,6 +203,7 @@ func (b *Bridge) StartPairing(ctx context.Context) (Status, error) {
 		b.mu.Lock()
 		if b.cli == cli {
 			b.state = "error"
+			b.pairingMode = ""
 			b.lastErr = err.Error()
 			b.cli = nil
 		}
@@ -202,6 +218,163 @@ func (b *Bridge) StartPairing(ctx context.Context) (Status, error) {
 	return b.Status(), nil
 }
 
+func (b *Bridge) StartGooglePairing(ctx context.Context, cookies map[string]string) (Status, error) {
+	b.mu.Lock()
+	if b.state == "connected" {
+		b.mu.Unlock()
+		return b.Status(), nil
+	}
+	if b.pairCancel != nil {
+		b.pairCancel()
+		b.pairCancel = nil
+	}
+	oldCli := b.cli
+	oldSess := b.gaiaSession
+	b.cli = nil
+	b.gaiaSession = nil
+	b.mu.Unlock()
+
+	if oldCli != nil {
+		if oldSess != nil {
+			_ = oldCli.CancelGaiaPairing(context.Background(), oldSess)
+		}
+		oldCli.Disconnect()
+	}
+
+	auth := libgm.NewAuthData()
+	auth.SetCookies(cookies)
+
+	b.mu.Lock()
+	cli := b.newClientLocked(auth)
+	b.auth = auth
+	b.cli = cli
+	b.state = "pairing"
+	b.pairingMode = "google"
+	b.pairingEmoji = ""
+	b.pairingEmojiURL = ""
+	b.qrURL = ""
+	b.qrPngDataURL = ""
+	b.lastErr = ""
+	pairCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	b.pairCancel = cancel
+	b.mu.Unlock()
+
+	fail := func(err error) (Status, error) {
+		cancel()
+		msg := describeGaiaError(err)
+		b.mu.Lock()
+		if b.cli == cli {
+			b.state = "unpaired"
+			b.pairingMode = ""
+			b.pairingEmoji = ""
+			b.pairingEmojiURL = ""
+			b.gaiaSession = nil
+			b.lastErr = msg
+			b.cli = nil
+			b.auth = nil
+			b.pairCancel = nil
+		}
+		b.mu.Unlock()
+		cli.Disconnect()
+		return b.Status(), errors.New(msg)
+	}
+
+	if err := cli.FetchConfig(ctx); err != nil {
+		return fail(fmt.Errorf("authenticate cookies with Google Messages: %w", err))
+	}
+	emoji, sess, err := cli.StartGaiaPairing(ctx, pairCtx)
+	if err != nil {
+		return fail(err)
+	}
+
+	b.mu.Lock()
+	if b.cli != cli {
+		b.mu.Unlock()
+		cancel()
+		_ = cli.CancelGaiaPairing(context.Background(), sess)
+		cli.Disconnect()
+		return b.Status(), errors.New("pairing cancelled")
+	}
+	b.pairingEmoji = emoji
+	b.pairingEmojiURL = libgm.GetEmojiSVG(emoji)
+	b.gaiaSession = sess
+	b.mu.Unlock()
+
+	go b.waitGaiaPairing(pairCtx, cli, sess)
+	return b.Status(), nil
+}
+
+func (b *Bridge) waitGaiaPairing(ctx context.Context, cli *libgm.Client, sess *libgm.PairingSession) {
+	phoneID, err := cli.FinishGaiaPairing(ctx, sess)
+	if err != nil {
+		msg := describeGaiaError(err)
+		b.log.Warn().Err(err).Msg("Google account pairing did not complete")
+		b.mu.Lock()
+		if b.cli == cli {
+			b.state = "unpaired"
+			b.pairingMode = ""
+			b.pairingEmoji = ""
+			b.pairingEmojiURL = ""
+			b.gaiaSession = nil
+			b.cli = nil
+			b.auth = nil
+			if b.pairCancel != nil {
+				b.pairCancel()
+				b.pairCancel = nil
+			}
+			if !errors.Is(err, context.Canceled) {
+				b.lastErr = msg
+			}
+		}
+		b.mu.Unlock()
+		cli.Disconnect()
+		return
+	}
+
+	b.mu.Lock()
+	if b.cli == cli {
+		b.gaiaSession = nil
+		b.pairingMode = ""
+		b.pairingEmoji = ""
+		b.pairingEmojiURL = ""
+	}
+	b.mu.Unlock()
+
+	b.handleEvent(cli, &events.PairSuccessful{PhoneID: phoneID})
+	if err := cli.Reconnect(context.Background()); err != nil {
+		b.log.Error().Err(err).Msg("failed to reconnect after Google account pairing")
+		b.mu.Lock()
+		if b.cli == cli {
+			b.state = "error"
+			b.lastErr = err.Error()
+		}
+		b.mu.Unlock()
+	}
+}
+
+func describeGaiaError(err error) string {
+	switch {
+	case errors.Is(err, libgm.ErrNoDevicesFound):
+		return "No Android phone found on this Google account — open Google Messages on your phone, tap your profile icon -> Device pairing, and sign in with the same Google account."
+	case errors.Is(err, libgm.ErrPhoneInactive):
+		return "Google Messages on your phone hasn't checked in recently — open Google Messages on your phone and try again."
+	case errors.Is(err, libgm.ErrPhoneNotFound):
+		return "Your phone isn't ready for pairing — open Google Messages on your phone and try again."
+	case errors.Is(err, libgm.ErrPairingInitTimeout):
+		return "Phone did not respond to pairing request — keep Google Messages open on your phone with internet access and try again."
+	case errors.Is(err, events.ErrCallerNoPermission):
+		return "Google blocked Messages web pairing for this account (common on Workspace or supervised accounts)."
+	case errors.Is(err, libgm.ErrIncorrectEmoji):
+		return "Wrong emoji selected on your phone — start pairing again."
+	case errors.Is(err, libgm.ErrPairingCancelled):
+		return "Pairing was cancelled on your phone."
+	case errors.Is(err, libgm.ErrPairingTimeout):
+		return "Pairing timed out before an emoji was tapped — try again."
+	default:
+		return err.Error()
+	}
+}
+
 func (b *Bridge) CancelPairing() Status {
 	b.mu.Lock()
 	if b.pairCancel != nil {
@@ -210,12 +383,21 @@ func (b *Bridge) CancelPairing() Status {
 	}
 	if b.state == "pairing" {
 		cli := b.cli
+		sess := b.gaiaSession
 		b.cli = nil
+		b.auth = nil
+		b.gaiaSession = nil
 		b.state = "unpaired"
+		b.pairingMode = ""
+		b.pairingEmoji = ""
+		b.pairingEmojiURL = ""
 		b.qrURL = ""
 		b.qrPngDataURL = ""
 		b.mu.Unlock()
 		if cli != nil {
+			if sess != nil {
+				_ = cli.CancelGaiaPairing(context.Background(), sess)
+			}
 			cli.Disconnect()
 		}
 		return b.Status()
@@ -231,9 +413,14 @@ func (b *Bridge) Disconnect(ctx context.Context, clearData bool) (Status, error)
 		b.pairCancel = nil
 	}
 	cli := b.cli
+	sess := b.gaiaSession
 	b.cli = nil
 	b.auth = nil
+	b.gaiaSession = nil
 	b.state = "unpaired"
+	b.pairingMode = ""
+	b.pairingEmoji = ""
+	b.pairingEmojiURL = ""
 	b.qrURL = ""
 	b.qrPngDataURL = ""
 	b.connectedAt = time.Time{}
@@ -241,6 +428,9 @@ func (b *Bridge) Disconnect(ctx context.Context, clearData bool) (Status, error)
 	b.mu.Unlock()
 
 	if cli != nil {
+		if sess != nil {
+			_ = cli.CancelGaiaPairing(context.Background(), sess)
+		}
 		unpairCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		_ = cli.Unpair(unpairCtx)
 		cancel()
@@ -435,11 +625,15 @@ func (b *Bridge) handleEvent(cli *libgm.Client, rawEvt any) {
 		}
 		b.mu.Unlock()
 
-	case *gmproto.RevokePairData:
-		b.log.Warn().Msg("Google Messages pairing revoked by phone")
+	case *gmproto.RevokePairData, *events.GaiaLoggedOut:
+		b.log.Warn().Msg("Google Messages pairing revoked")
 		b.mu.Lock()
 		if b.cli == cli {
 			b.state = "unpaired"
+			b.pairingMode = ""
+			b.pairingEmoji = ""
+			b.pairingEmojiURL = ""
+			b.gaiaSession = nil
 			b.lastErr = "unpaired on phone"
 			b.cli = nil
 			b.auth = nil
