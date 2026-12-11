@@ -106,11 +106,11 @@
         "retentionSweep": true,
         "jobs": {
           "daily-briefing": {
-            "agent": "daily-briefing",
+            "agent": "quack",
             "cron": "0 7 * * *",
             "tz": "America/Chicago",
             "sessionKey": "briefing:daily",
-            "input": "Prepare today's daily life briefing: calendar, actionable inbox emails, and forgotten todos/deadlines."
+            "input": "Use the daily-briefing skill to prepare today's daily life briefing: calendar, actionable inbox emails, and forgotten todos/deadlines."
           }
         }
       }
