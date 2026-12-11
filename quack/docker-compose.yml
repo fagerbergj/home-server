@@ -9,7 +9,7 @@
 # the rest of the UI/API sits behind Authentik. Reuses llm-swap + qdrant from the
 # `llm` compose via the external llm_default network. Brings its own postgres.
 # quack-v1, the docker gate and the session image move together: a gate on another image refuses every create.
-x-quack-v1-image: &quack-v1-image ghcr.io/fagerbergj/quack:v1-deec02433d47d0d5ae54a08fe633fc172d588846
+x-quack-v1-image: &quack-v1-image ghcr.io/fagerbergj/quack:v1-27730a58799915944ec43cc5a9151304364acc98
 x-session-containers: &session-containers
   QUACK_SESSION_IMAGE: *quack-v1-image
   QUACK_SESSION_RUNTIME: runsc
@@ -140,8 +140,8 @@ services:
     environment:
       QUACK_DATA_DIR: /data
       QUACK_CONFIG: /config/deployment.json
-      QUACK_AGENT: /app/agents/reviewer/agent.json
-      # Agents a session can name with ?agent=; the reviewer stays the default for the GitHub service.
+      QUACK_AGENT: /app/agents/quack/agent.json
+      # Agents a session can name with ?agent=; profiles (quack.reviewer, quack.implementer) resolve via aliases.
       QUACK_AGENTS_DIR: /app/agents
       # The researcher's web_search, the same Exa key v0 uses.
       QUACK_EXA_API_KEY: ${QUACK_EXA_API_KEY}
