@@ -91,6 +91,17 @@
         "publicBaseUrl": "https://quack.jasonfagerberg.duckdns.org",
         "issueBase": {
           "fagerbergj/quack": "main"
+        },
+        "autoMerge": {
+          "authors": [
+            "dependabot[bot]"
+          ],
+          "methods": [
+            "squash"
+          ],
+          "requireChecksPass": true,
+          "requireAppApproval": true,
+          "deleteBranch": true
         }
       }
     },
@@ -102,7 +113,8 @@
     "sleeper": {
       "settings": {
         "league": "1356407594683482112",
-        "owner": "jffagerberg"
+        "owner": "jffagerberg",
+        "pollIntervalMs": 900000
       }
     },
     "schedules": {
@@ -228,6 +240,9 @@
               "match": {
                 "state": "changes_requested"
               },
+              "notMatch": {
+                "prAuthor": "dependabot[bot]"
+              },
               "when": {
                 "maxRounds": 3,
                 "roundKey": "pr:{{fullRepo}}#{{number}}"
@@ -306,6 +321,45 @@
             "title": "Fix CI {{fullRepo}}#{{number}}: {{title}}",
             "input": "CI check suite failed on Dependabot pull request {{fullRepo}}#{{number}} at {{headSha}} ({{url}}). Load the implementer skill, call checkout_task for {{fullRepo}}#{{number}}, reproduce and fix the CI failure locally, verify all checks pass after committing, and call deliver to push your fix commit."
           },
+          "sdlc/dependabot-review-fix": {
+            "agent": "quack",
+            "on": {
+              "event": "github.pr.review_submitted",
+              "match": {
+                "state": "changes_requested",
+                "prAuthor": "dependabot[bot]",
+                "prState": "open"
+              },
+              "when": {
+                "maxRounds": 3,
+                "roundKey": "dep-rev:{{fullRepo}}#{{number}}"
+              }
+            },
+            "whenBusy": "queue",
+            "sessionKey": "impl:{{fullRepo}}#{{number}}",
+            "title": "Fix review {{fullRepo}}#{{number}}: {{title}}",
+            "input": "Review requested changes on Dependabot pull request {{fullRepo}}#{{number}} ({{url}}). Load the implementer skill, call checkout_task for {{fullRepo}}#{{number}}, evaluate each finding, fix valid issues, verify tests/linters pass, and call deliver to push your fix commit."
+          },
+          "sdlc/dependabot-auto-merge": {
+            "action": "github.merge_pull_request",
+            "params": {
+              "owner": "{{owner}}",
+              "repo": "{{repo}}",
+              "number": "{{number}}",
+              "headSha": "{{headSha}}",
+              "method": "squash"
+            },
+            "on": {
+              "event": "github.pr.review_submitted",
+              "match": {
+                "state": "approved",
+                "prAuthor": "dependabot[bot]",
+                "prState": "open",
+                "draft": false
+              }
+            },
+            "dedupeKey": "dependabot-merge:{{fullRepo}}#{{number}}:{{headSha}}"
+          },
           "remarkable/auto-ingest": {
             "workflow": "remarkable.ingest",
             "on": {
@@ -337,7 +391,9 @@
     },
     "google": {
       "settings": {
-        "publicBaseUrl": "https://quack.jasonfagerberg.duckdns.org"
+        "publicBaseUrl": "https://quack.jasonfagerberg.duckdns.org",
+        "pollIntervalMs": 300000,
+        "calendarLookaheadMin": 30
       }
     }
   }
