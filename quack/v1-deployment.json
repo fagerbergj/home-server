@@ -241,6 +241,9 @@
               "match": {
                 "conclusion": "failure"
               },
+              "notMatch": {
+                "author": "dependabot[bot]"
+              },
               "when": {
                 "maxRounds": 3,
                 "roundKey": "ci:{{fullRepo}}#{{number}}"
@@ -249,6 +252,44 @@
             "whenBusy": "queue",
             "sessionKey": "{{linkedSession}}",
             "input": "CI check suite failed on {{fullRepo}}#{{number}} at {{headSha}} ({{url}}). Load the implementer skill, call checkout_task for {{fullRepo}}#{{number}}, reproduce and fix the CI failure locally, verify all checks pass after committing, and call deliver to push your fix commit."
+          },
+          "sdlc/dependabot-review": {
+            "agent": "quack",
+            "on": {
+              "event": "github.pr.checks_completed",
+              "match": {
+                "author": "dependabot[bot]",
+                "state": "open",
+                "conclusion": "success",
+                "appSlug": "github-actions"
+              }
+            },
+            "whenBusy": "queue",
+            "sessionKey": "github:{{fullRepo}}#{{number}}",
+            "dedupeKey": "dependabot-review:{{fullRepo}}#{{number}}:{{headSha}}",
+            "title": "Review {{fullRepo}}#{{number}}: {{title}}",
+            "input": "Load the pr-review skill and review Dependabot pull request {{fullRepo}}#{{number}} (GitHub Actions CI passed).\nTitle: {{title}}\nHead: {{headSha}} on {{headBranch}}; base: {{baseRef}}\nURL: {{url}}"
+          },
+          "sdlc/dependabot-ci-fix": {
+            "agent": "quack",
+            "on": {
+              "event": "github.pr.checks_completed",
+              "match": {
+                "author": "dependabot[bot]",
+                "state": "open",
+                "conclusion": "failure",
+                "appSlug": "github-actions"
+              },
+              "when": {
+                "maxRounds": 3,
+                "roundKey": "dep-ci:{{fullRepo}}#{{number}}"
+              }
+            },
+            "whenBusy": "queue",
+            "sessionKey": "impl:{{fullRepo}}#{{number}}",
+            "dedupeKey": "dependabot-fix:{{fullRepo}}#{{number}}:{{headSha}}",
+            "title": "Fix CI {{fullRepo}}#{{number}}: {{title}}",
+            "input": "CI check suite failed on Dependabot pull request {{fullRepo}}#{{number}} at {{headSha}} ({{url}}). Load the implementer skill, call checkout_task for {{fullRepo}}#{{number}}, reproduce and fix the CI failure locally, verify all checks pass after committing, and call deliver to push your fix commit."
           },
           "remarkable/auto-ingest": {
             "workflow": "remarkable.ingest",
