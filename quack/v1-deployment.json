@@ -88,13 +88,17 @@
   "extensions": {
     "github": {
       "settings": {
-        "implementerAgent": "implementer",
+        "webhookRouting": "events",
         "issueBase": {
           "fagerbergj/quack": "main"
         }
       }
     },
-    "remarkable": {},
+    "remarkable": {
+      "settings": {
+        "pollIntervalMs": 300000
+      }
+    },
     "sleeper": {
       "settings": {
         "league": "1356407594683482112",
@@ -112,12 +116,72 @@
             "sessionKey": "briefing:daily",
             "input": "Use the daily-briefing skill to prepare today's daily life briefing: calendar, actionable inbox emails, and forgotten todos/deadlines."
           },
+          "sdlc/pr-review": {
+            "agent": "quack",
+            "on": {
+              "event": "github.pr.labeled",
+              "match": {
+                "label": "quack:review",
+                "state": "open"
+              }
+            },
+            "sessionKey": "github:{{fullRepo}}#{{number}}",
+            "title": "Review {{fullRepo}}#{{number}}: {{title}}",
+            "input": "Load the pr-review skill and review pull request {{fullRepo}}#{{number}} (label quack:review).\nTitle: {{title}}\nHead: {{headSha}} on {{headRef}}; base: {{baseRef}}\n\n{{body}}"
+          },
+          "sdlc/pr-re-review": {
+            "agent": "quack",
+            "on": {
+              "event": "github.pr.synchronize",
+              "match": {
+                "labels": "quack:review",
+                "state": "open"
+              },
+              "when": {
+                "sessionExists": true
+              }
+            },
+            "whenBusy": "queue",
+            "sessionKey": "github:{{fullRepo}}#{{number}}",
+            "input": "Load the pr-review skill and re-review pull request {{fullRepo}}#{{number}} (new commits pushed to a quack:review PR).\nTitle: {{title}}\nHead: {{headSha}} on {{headRef}}; base: {{baseRef}}"
+          },
+          "sdlc/pr-fix": {
+            "agent": "quack",
+            "on": {
+              "event": "github.issue_comment",
+              "match": {
+                "command": "/fix",
+                "isPr": true,
+                "trusted": true,
+                "state": "open"
+              }
+            },
+            "sessionKey": "impl:{{fullRepo}}#{{number}}",
+            "title": "Fix {{fullRepo}}#{{number}}: {{title}}",
+            "input": "Load the implementer skill, call checkout_task for {{fullRepo}}#{{number}}, address the requested fix ({{instruction}}), verify tests/linters pass, and call deliver."
+          },
+          "sdlc/issue-implement": {
+            "agent": "quack",
+            "on": {
+              "event": "github.issue_comment",
+              "match": {
+                "command": "/implement",
+                "isPr": false,
+                "trusted": true,
+                "state": "open"
+              }
+            },
+            "sessionKey": "impl:{{fullRepo}}#{{number}}",
+            "title": "Implement {{fullRepo}}#{{number}}: {{title}}",
+            "input": "Load the implementer skill, call checkout_task for {{fullRepo}}#{{number}} ({{title}}), implement the issue ({{instruction}}), verify tests/linters pass, write artifacts/pr.md, and call deliver."
+          },
           "sdlc/issue-plan": {
-            "agent": "quack.implementer",
+            "agent": "quack",
             "on": {
               "event": "github.issue.labeled",
               "match": {
-                "label": "quack:implement"
+                "label": "quack:implement",
+                "state": "open"
               }
             },
             "sessionKey": "impl:{{fullRepo}}#{{number}}",
@@ -125,18 +189,21 @@
             "input": "Load the implementation-plan skill, inspect {{fullRepo}}#{{number}} ({{title}}), and produce an implementation.plan artifact in artifacts/plan.md for human approval before coding."
           },
           "sdlc/plan-to-pr": {
-            "agent": "quack.implementer",
+            "agent": "quack",
             "on": {
               "event": "artifact.approved",
               "match": {
                 "kind": "implementation.plan"
+              },
+              "when": {
+                "sessionExists": true
               }
             },
             "sessionKey": "{{session}}",
-            "input": "Implementation plan v{{version}} is approved. Implement the approved plan, verify tests and linters pass, write artifacts/pr.md, and call deliver to open the pull request."
+            "input": "Implementation plan v{{version}} is approved. Load the implementer skill, implement the approved plan, verify tests and linters pass, write artifacts/pr.md, and call deliver to open the pull request."
           },
           "sdlc/review-to-fix": {
-            "agent": "quack.implementer",
+            "agent": "quack",
             "on": {
               "event": "github.pr.review_submitted",
               "match": {
@@ -148,7 +215,17 @@
               }
             },
             "sessionKey": "{{linkedSession}}",
-            "input": "Review requested changes on {{fullRepo}}#{{number}} ({{url}}). Call checkout_task for {{fullRepo}}#{{number}}, evaluate each finding, fix valid issues, verify tests/linters pass, and call deliver to push your fix commit."
+            "input": "Review requested changes on {{fullRepo}}#{{number}} ({{url}}). Load the implementer skill, call checkout_task for {{fullRepo}}#{{number}}, evaluate each finding, fix valid issues, verify tests/linters pass, and call deliver to push your fix commit."
+          },
+          "remarkable/auto-ingest": {
+            "workflow": "remarkable.ingest",
+            "on": {
+              "event": "remarkable.document.changed"
+            },
+            "sessionKey": "remarkable:{{id}}",
+            "title": "{{name}}",
+            "dedupeKey": "{{id}}:{{version}}",
+            "input": "{\"id\":\"{{id}}\",\"name\":\"{{name}}\",\"version\":\"{{version}}\"}"
           }
         }
       }
