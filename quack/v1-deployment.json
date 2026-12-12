@@ -217,6 +217,35 @@
             "sessionKey": "{{linkedSession}}",
             "input": "Review requested changes on {{fullRepo}}#{{number}} ({{url}}). Load the implementer skill, call checkout_task for {{fullRepo}}#{{number}}, evaluate each finding, fix valid issues, verify tests/linters pass, and call deliver to push your fix commit."
           },
+          "sdlc/pr-delivered-review": {
+            "agent": "quack",
+            "on": {
+              "event": "artifact.delivered",
+              "match": {
+                "kind": "github.pr"
+              }
+            },
+            "whenBusy": "queue",
+            "sessionKey": "github:{{meta.fullRepo}}#{{meta.number}}",
+            "title": "Review {{meta.fullRepo}}#{{meta.number}}: {{meta.title}}",
+            "input": "Load the pr-review skill and review pull request {{meta.fullRepo}}#{{meta.number}} (artifact delivered: {{where}}).\nTitle: {{meta.title}}\nHead: {{meta.headSha}} on {{meta.headRef}}; base: {{meta.baseRef}}\nURL: {{meta.url}}"
+          },
+          "sdlc/ci-to-fix": {
+            "agent": "quack",
+            "on": {
+              "event": "github.pr.checks_completed",
+              "match": {
+                "conclusion": "failure"
+              },
+              "when": {
+                "maxRounds": 3,
+                "roundKey": "ci:{{fullRepo}}#{{number}}"
+              }
+            },
+            "whenBusy": "queue",
+            "sessionKey": "{{linkedSession}}",
+            "input": "CI check suite failed on {{fullRepo}}#{{number}} at {{headSha}} ({{url}}). Load the implementer skill, call checkout_task for {{fullRepo}}#{{number}}, reproduce and fix the CI failure locally, verify all checks pass after committing, and call deliver to push your fix commit."
+          },
           "remarkable/auto-ingest": {
             "workflow": "remarkable.ingest",
             "on": {
