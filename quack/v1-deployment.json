@@ -96,7 +96,7 @@
     },
     "remarkable": {
       "settings": {
-        "pollIntervalMs": 300000
+        "pollIntervalMs": 0
       }
     },
     "sleeper": {
