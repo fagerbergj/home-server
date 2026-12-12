@@ -89,6 +89,7 @@
     "github": {
       "settings": {
         "webhookRouting": "events",
+        "publicBaseUrl": "https://quack.jasonfagerberg.duckdns.org",
         "issueBase": {
           "fagerbergj/quack": "main"
         }
@@ -180,7 +181,10 @@
             "on": {
               "event": "github.issue.labeled",
               "match": {
-                "label": "quack:implement",
+                "label": [
+                  "quack:plan",
+                  "quack:implement"
+                ],
                 "state": "open"
               }
             },
