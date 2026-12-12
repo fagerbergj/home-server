@@ -111,6 +111,44 @@
             "tz": "America/Chicago",
             "sessionKey": "briefing:daily",
             "input": "Use the daily-briefing skill to prepare today's daily life briefing: calendar, actionable inbox emails, and forgotten todos/deadlines."
+          },
+          "sdlc/issue-plan": {
+            "agent": "quack.implementer",
+            "on": {
+              "event": "github.issue.labeled",
+              "match": {
+                "label": "quack:implement"
+              }
+            },
+            "sessionKey": "impl:{{fullRepo}}#{{number}}",
+            "title": "Implement {{fullRepo}}#{{number}}: {{title}}",
+            "input": "Load the implementation-plan skill, inspect {{fullRepo}}#{{number}} ({{title}}), and produce an implementation.plan artifact in artifacts/plan.md for human approval before coding."
+          },
+          "sdlc/plan-to-pr": {
+            "agent": "quack.implementer",
+            "on": {
+              "event": "artifact.approved",
+              "match": {
+                "kind": "implementation.plan"
+              }
+            },
+            "sessionKey": "{{session}}",
+            "input": "Implementation plan v{{version}} is approved. Implement the approved plan, verify tests and linters pass, write artifacts/pr.md, and call deliver to open the pull request."
+          },
+          "sdlc/review-to-fix": {
+            "agent": "quack.implementer",
+            "on": {
+              "event": "github.pr.review_submitted",
+              "match": {
+                "state": "changes_requested"
+              },
+              "when": {
+                "maxRounds": 3,
+                "roundKey": "pr:{{fullRepo}}#{{number}}"
+              }
+            },
+            "sessionKey": "{{linkedSession}}",
+            "input": "Review requested changes on {{fullRepo}}#{{number}} ({{url}}). Call checkout_task for {{fullRepo}}#{{number}}, evaluate each finding, fix valid issues, verify tests/linters pass, and call deliver to push your fix commit."
           }
         }
       }
