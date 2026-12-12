@@ -88,7 +88,6 @@
   "extensions": {
     "github": {
       "settings": {
-        "webhookRouting": "events",
         "publicBaseUrl": "https://quack.jasonfagerberg.duckdns.org",
         "issueBase": {
           "fagerbergj/quack": "main"
@@ -145,6 +144,22 @@
             "whenBusy": "queue",
             "sessionKey": "github:{{fullRepo}}#{{number}}",
             "input": "Load the pr-review skill and re-review pull request {{fullRepo}}#{{number}} (new commits pushed to a quack:review PR).\nTitle: {{title}}\nHead: {{headSha}} on {{headRef}}; base: {{baseRef}}"
+          },
+          "sdlc/pr-review-command": {
+            "agent": "quack",
+            "on": {
+              "event": "github.issue_comment",
+              "match": {
+                "command": "/review",
+                "isPr": true,
+                "trusted": true,
+                "state": "open"
+              }
+            },
+            "whenBusy": "queue",
+            "sessionKey": "github:{{fullRepo}}#{{number}}",
+            "title": "Review {{fullRepo}}#{{number}}: {{title}}",
+            "input": "Load the pr-review skill and review pull request {{fullRepo}}#{{number}} (/review by {{author}}).\nTitle: {{title}}\nURL: {{url}}"
           },
           "sdlc/pr-fix": {
             "agent": "quack",
