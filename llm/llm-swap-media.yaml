@@ -19,6 +19,10 @@ models:
     proxy: "http://127.0.0.1:9998"
     checkEndpoint: /health
     ttl: 0
+    capabilities:
+      context: 8192
+      in: [text, image]
+      out: [decisions]
     cmd: >
       /app/llama-server
       -m /root/.cache/huggingface/hub/models--ggml-org--Clef-GGUF/snapshots/63840a1a68cb7084c88610cffc328509356b04cb/Clef-Q4_K_M.gguf
@@ -37,6 +41,10 @@ models:
     proxy: "http://127.0.0.1:9997"
     checkEndpoint: /health
     ttl: 3600   # on-demand: quack's judge was measured on clef, which is resident again (2026-11-22)
+    capabilities:
+      context: 16384
+      in: [text]
+      out: [decisions]
     cmd: >
       /app/llama-server
       -m /root/.cache/huggingface/hub/models--ggml-org--Clef-Flash-GGUF/Clef-Flash-Q4_K_M.gguf
@@ -51,6 +59,14 @@ models:
     proxy: "http://127.0.0.1:9999"
     checkEndpoint: /health
     ttl: 1800
+    capabilities:
+      context: 32768
+      in: [text, image, audio]
+      out: [text]
+      tools: true
+    metadata:
+      reasoning: true
+      maxTokens: 16384
     cmd: >
       /app/llama-server
       -m /root/.cache/huggingface/Qwen3-Omni-30B-A3B-Instruct-Q4_K_M.gguf
@@ -73,17 +89,17 @@ groups:
       - clef
       - qwen3-omni-30b
 
-# jaison (4x R9700, jaison/llm/llm-swap.yaml). Unqualified model IDs resolve here when no
-# local model has the name; keep this list in sync with jaison's llm-swap.yaml.
+# jaison (4x R9700, jaison/llm/llm-swap.yaml). Catalog discovery imports every model and its
+# capabilities/metadata from jaison's /v1/models; resident models stay listed as literals so they
+# remain routable even if jaison is rebooting when media starts.
 peers:
   jaison:
     proxy: http://192.168.50.202:11436
+    catalog:
+      refresh: 60
     timeouts:
       responseHeader: 0   # v252 defaults 60s; non-stream calls >60s to first byte got 502 (killed plan runs)
     models:
       - qwen3-embed
-      - qwen3.8-flash-next
-      - qwen3.8-27b
-      - hy4-flash
       - qwen4-35b
-      - inkling-2-mini
+      - add .*

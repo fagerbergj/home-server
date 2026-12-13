@@ -54,6 +54,9 @@ models:
     proxy: "http://127.0.0.1:9995"
     checkEndpoint: /health
     ttl: 0
+    capabilities:
+      embeddings: true
+      context: 4096
     cmd: >
       docker run --rm --init --name embed --no-healthcheck
       -v ${hf}:/root/.cache/huggingface:ro -p 127.0.0.1:9995:9995
@@ -72,6 +75,22 @@ models:
     proxy: "http://127.0.0.1:9994"
     checkEndpoint: /health
     ttl: 3600
+    capabilities:
+      context: 262144
+      in: [text, image]
+      out: [text]
+      tools: true
+    metadata:
+      reasoning: true
+      maxTokens: 32768
+      thinkingLevelMap:
+        off: "none"
+        minimal: null
+        low: "low"
+        medium: "medium"
+        high: null
+        xhigh: "xhigh"
+        max: null
     env:
       - "PORT=9994"
       - "NAME=flash-next"
@@ -86,6 +105,22 @@ models:
     checkEndpoint: /health
     useModelName: qwen3.8-27b-vllm
     ttl: 3600
+    capabilities:
+      context: 262144
+      in: [text, image]
+      out: [text]
+      tools: true
+    metadata:
+      reasoning: true
+      maxTokens: 32768
+      thinkingLevelMap:
+        off: "none"
+        minimal: null
+        low: "low"
+        medium: "medium"
+        high: null
+        xhigh: "xhigh"
+        max: null
     env:
       - "GPU=0,1,2,3"
       - "TP=4"
@@ -114,6 +149,14 @@ models:
     proxy: "http://127.0.0.1:9991"
     checkEndpoint: /health
     ttl: 3600
+    capabilities:
+      context: 262144
+      in: [text, image]
+      out: [text]
+      tools: true
+    metadata:
+      reasoning: true
+      maxTokens: 32768
     env:
       - "PORT=9991"
       - "NAME=hy4"
@@ -129,6 +172,22 @@ models:
     proxy: "http://127.0.0.1:9992"
     checkEndpoint: /health
     ttl: 0
+    capabilities:
+      context: 262144
+      in: [text, image]
+      out: [text]
+      tools: true
+    metadata:
+      reasoning: true
+      maxTokens: 32768
+      thinkingLevelMap:
+        off: "none"
+        minimal: "minimal"
+        low: "low"
+        medium: null
+        high: "high"
+        xhigh: "xhigh"
+        max: null
     env:
       - "PORT=9992"
       - "NAME=qwen4"
@@ -142,6 +201,22 @@ models:
     proxy: "http://127.0.0.1:9990"
     checkEndpoint: /health
     ttl: 3600
+    capabilities:
+      context: 200000
+      in: [text, image]
+      out: [text]
+      tools: true
+    metadata:
+      reasoning: true
+      maxTokens: 32768
+      thinkingLevelMap:
+        off: "none"
+        minimal: "minimal"
+        low: "low"
+        medium: "medium"
+        high: "high"
+        xhigh: "xhigh"
+        max: "max"
     env:
       - "PORT=9990"
       - "NAME=inkling"
