@@ -171,7 +171,7 @@ Replace `enp5s0` with your primary NIC if different — find it with `ip -o rout
 - **Linux:** `sudo tailscale login --login-server=https://headscale.jasonfagerberg.duckdns.org --auth-key=<key> --hostname=<name>`, then `sudo tailscale set --operator=$USER --accept-routes`.
 - **Android / iOS:** in the Tailscale app, Accounts → Add account → ⋯ → Use custom coordination server, enter the URL above, then run the `headscale auth register …` command the app shows on the server with `--user jason`.
 
-DNS is set in `headscale/config.yaml`: MagicDNS on `hs.internal`, AdGuard (`100.64.0.6`) as the global nameserver, and `extra_records` for names such as Collie's.
+DNS is set in `headscale/config.yaml`: MagicDNS on `hs.internal` and AdGuard (`100.64.0.6`) as the global nameserver.
 
 Once enrolled:
 
@@ -202,7 +202,7 @@ These never need to leave the tailnet — no NPM proxy host, no Authentik route.
 - Grafana (`:3004`) — admin-only metrics dashboard
 - Uptime Kuma (`:3001`) — personal status board, not a public status page
 
-The `dashboard.`, `status.`, and `llm-api.` proxy hosts that previously fronted Grafana, Uptime Kuma, and the LLM API have been deleted from NPM. The wildcard cert still covers the namespace if you ever want to re-add a public host.
+No NPM proxy hosts exist for `dashboard.`, `status.`, or `llm-api.`; the wildcard cert covers the namespace if you ever add a public host.
 
 ### Updates
 

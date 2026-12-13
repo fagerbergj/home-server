@@ -4,19 +4,21 @@ Mirrors the media box's `setup.md` phases; ZFS, NPM and the service stacks don't
 
 ## Phase 1 — OS Install (Ubuntu Server 26.04.1 LTS)
 
-1. Boot from the USB (F8 on the ASUS POST screen for the boot menu). Board defaults are fine; enable the RAM's EXPO/XMP profile in the BIOS so the DDR5-5600 kit runs at 5600 rather than the 5200 JEDEC default.
-2. Install Ubuntu Server: target the 1 TB NVMe, use the entire disk, enable SSH, user `jason`. If you leave the LVM default on, the installer caps the root LV at 100 GB; afterwards `sudo lvextend -l +100%FREE /dev/ubuntu-vg/ubuntu-lv && sudo resize2fs /dev/ubuntu-vg/ubuntu-lv`.
-3. Remove the USB, boot, then from your PC:
+1. Open the BIOS and enable the RAM's EXPO/XMP profile so the DDR5-5600 kit runs at 5600 rather than the 5200 JEDEC default (leave other board defaults as-is).
+2. Boot from the USB (press F8 on the ASUS POST screen for the boot menu).
+3. Install Ubuntu Server on the 1 TB NVMe using the entire disk, with SSH enabled and user `jason`.
+4. If you kept the LVM default (which caps the root LV at 100 GB), expand the root volume after first boot: `sudo lvextend -l +100%FREE /dev/ubuntu-vg/ubuntu-lv && sudo resize2fs /dev/ubuntu-vg/ubuntu-lv`.
+5. Remove the USB, boot, and copy your SSH key from your PC:
    ```bash
    ssh-copy-id jason@<ip>
    ```
 
 ### Network
 
-- Router: DHCP reservation for this box's MAC at `192.168.50.202` (currently the Wi-Fi interface `wlp145s0`; if it moves to a wired port, reserve that MAC instead).
+- Router: DHCP reservation for this box's MAC at `192.168.50.202` (bound to the Wi-Fi interface `wlp145s0`; if it moves to a wired port, reserve that MAC instead).
 - AdGuard Home (media box UI): **Filters → DNS rewrites → Add**: `jaison` → `192.168.50.202`, and `jason-server` → `192.168.50.186`. Every config that crosses the boxes (Traefik route, `QUACK_LLM_ENDPOINT`, llama-swap `peers`) uses those names, so an address change is one rewrite, not three files. Only clients that use AdGuard as DNS see them; containers on the media box resolve through the host, so the host's resolver must point at AdGuard (check `resolvectl status` there) or those configs need the IP.
 - Verify: `ping jaison` from the media box, `ping jason-server` from here.
-- Tailnet (Headscale; for SSH from off-LAN and Collie): install the Tailscale client, `sudo tailscale login --login-server=https://headscale.jasonfagerberg.duckdns.org --auth-key=<key> --hostname=jaison`, `sudo ufw allow in on tailscale0`. Not an exit node or subnet router; the media box already is.
+- Tailnet (Headscale; for SSH from off-LAN and herdr): install the Tailscale client, `sudo tailscale login --login-server=https://headscale.jasonfagerberg.duckdns.org --auth-key=<key> --hostname=jaison`, `sudo ufw allow in on tailscale0`. Not an exit node or subnet router; the media box already is.
 
 ### Update, firewall, reboot
 
@@ -123,7 +125,8 @@ On `jason-server` (`set -a && . .env && set +a` first for the LLM key):
 1. `llm/`: `make media-up` (builds `llm-swap-cuda.Dockerfile`, starts llm-swap-media + qdrant).
 2. `api/`: `docker compose up -d traefik` (the file route `api/traefik/dynamic/llm.yml` reads `LLM_API_KEY` from the container env).
 3. `quack/`: `docker compose up -d quack`.
-4. Smoke test: `curl http://localhost:11436/v1/models` on the media box lists local + peer models; then `/review` on a PR and watch `docker logs quack`.
+4. Verify `curl http://localhost:11436/v1/models` on the media box lists local + peer models.
+5. Run `/review` on a PR and watch `docker logs quack`.
 
 ## CPU EPP
 
