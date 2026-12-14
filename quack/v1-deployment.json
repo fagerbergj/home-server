@@ -360,6 +360,20 @@
             },
             "dedupeKey": "dependabot-merge:{{fullRepo}}#{{number}}:{{headSha}}"
           },
+          "sdlc/dependabot-alert-triage": {
+            "agent": "quack",
+            "on": {
+              "event": "github.dependabot_alert.*",
+              "match": {
+                "state": "open"
+              }
+            },
+            "whenBusy": "queue",
+            "sessionKey": "dependabot-alert:{{fullRepo}}#{{number}}",
+            "dedupeKey": "dependabot-alert:{{fullRepo}}#{{number}}:{{eventType}}",
+            "title": "Dependabot alert #{{number}} ({{package}}): {{summary}}",
+            "input": "Load the dependabot-triage skill and triage Dependabot alert #{{number}} on {{fullRepo}}.\nPackage: {{package}} ({{ecosystem}}, {{scope}}) in {{manifestPath}}\nSeverity: {{severity}} ({{ghsaId}} / {{cveId}})\nVulnerable: {{vulnerableRange}}; Patched: {{patchedVersion}}\nSummary: {{summary}}\nURL: {{url}}"
+          },
           "remarkable/auto-ingest": {
             "workflow": "remarkable.ingest",
             "on": {
