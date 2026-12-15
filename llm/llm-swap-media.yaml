@@ -10,36 +10,18 @@ hooks:
     preload: ["clef"]   # quack's decision timeout is shorter than a cold load
 
 models:
-  # Clef 27B decisions (/upstream/clef/v1/systemone): llama.cpp Q4_K_M, all 65 layers on the 3090 (~20 GB at ub 8192).
-  # -ub is the hard input cap (the whole prompt is one ubatch); one slot: Clef only reads input, which is compute-bound, so four slots ran four requests no faster than one (2026-11-04, quack#2178).
-  # -ngl 999 fails the load instead of letting --fit stream layers from host RAM (~1.4x slower per request).
-  # The embedder (qwen3-embed) now runs on jaison's CPU and resolves through the peers list below.
+  # Clef-2 (Qwen4-35B-A3B + joint schema head, /v1/systemone): resident default (`clef`, alias `clef-2`).
+  # llama.cpp b13304 Q4_K_M + mmproj: ~23.1 GB on the 3090 (16k ctx, 2x Clef v1) + 15.7 GB RSS in host RAM.
+  # --load-mode none --lazy-mode off loads the 10.7 GB PLE/n-gram table sequentially into RAM once at startup
+  # instead of faulting random 4 KB rows off spinning ZFS (1,675 tok/s sustained vs 452 tok/s under mmap).
+  # Benchmarked 2026-12-15 vs Clef v1: 3.0-3.8x faster at 2k-6k tokens, sleeper judge p50 4.6s->1.25s, research 486s->340s (+0.015 score).
   "clef":
+    aliases:
+      - clef-2
     concurrencyLimit: 1000   # backpressure is the engine's (llama.cpp queues past --parallel); the router never 429s
     proxy: "http://127.0.0.1:9998"
     checkEndpoint: /health
     ttl: 0
-    capabilities:
-      context: 8192
-      in: [text, image]
-      out: [decisions]
-    cmd: >
-      /app/llama-server
-      -m /root/.cache/huggingface/hub/models--ggml-org--Clef-GGUF/snapshots/63840a1a68cb7084c88610cffc328509356b04cb/Clef-Q4_K_M.gguf
-      --mmproj /root/.cache/huggingface/hub/models--ggml-org--Clef-GGUF/snapshots/63840a1a68cb7084c88610cffc328509356b04cb/mmproj-Clef-Q8_0.gguf --image-max-tokens 1024 --no-mmproj-offload
-      -fa on -c 8192 -b 8192 -ub 8192 -np 1
-      -ngl 999
-      --port 9998
-      --metrics
-
-  # Clef-2 (Qwen4-35B-A3B + joint schema head, /upstream/clef-2/v1/systemone): llama.cpp Q4_K_M + mmproj.
-  # -fit on keeps the ~20 GB MoE backbone on the 3090 while leaving the ~10.7 GB PLE/n-gram table in host RAM;
-  # --load-mode none --lazy-mode off loads PLE into RAM once at boot instead of faulting random rows off spinning ZFS.
-  "clef-2":
-    concurrencyLimit: 1000
-    proxy: "http://127.0.0.1:9996"
-    checkEndpoint: /health
-    ttl: 3600
     capabilities:
       context: 16384
       in: [text, image]
@@ -51,6 +33,25 @@ models:
       --load-mode none --lazy-mode off
       -fa on -c 16384 -b 16384 -ub 16384 -np 1
       -fit on
+      --port 9998
+      --metrics
+
+  # Clef v1 27B dense fallback (/v1/systemone): llama.cpp Q4_K_M, all 65 layers on the 3090 (~20 GB at ub 8192).
+  "clef-1":
+    concurrencyLimit: 1000
+    proxy: "http://127.0.0.1:9996"
+    checkEndpoint: /health
+    ttl: 3600
+    capabilities:
+      context: 8192
+      in: [text, image]
+      out: [decisions]
+    cmd: >
+      /app/llama-server
+      -m /root/.cache/huggingface/hub/models--ggml-org--Clef-GGUF/snapshots/63840a1a68cb7084c88610cffc328509356b04cb/Clef-Q4_K_M.gguf
+      --mmproj /root/.cache/huggingface/hub/models--ggml-org--Clef-GGUF/snapshots/63840a1a68cb7084c88610cffc328509356b04cb/mmproj-Clef-Q8_0.gguf --image-max-tokens 1024 --no-mmproj-offload
+      -fa on -c 8192 -b 8192 -ub 8192 -np 1
+      -ngl 999
       --port 9996
       --metrics
 
@@ -107,9 +108,9 @@ groups:
     swap: true
     exclusive: false
     members:
-      - clef-2
-      - clef-flash
       - clef
+      - clef-1
+      - clef-flash
       - qwen3-omni-30b
 
 # jaison (4x R9700, jaison/llm/llm-swap.yaml). Catalog discovery imports every model and its
