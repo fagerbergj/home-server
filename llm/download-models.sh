@@ -13,6 +13,8 @@ HF_CACHE="${HF_CACHE:-/mnt/media/models/huggingface}"
 DEFAULTS=(
   ggml-org/Clef-GGUF Clef-Q4_K_M.gguf
   ggml-org/Clef-GGUF mmproj-Clef-Q8_0.gguf
+  ggml-org/Clef-2-GGUF Clef-2-Q4_K_M.gguf
+  ggml-org/Clef-2-GGUF mmproj-Clef-2-Q8_0.gguf
   ggml-org/Clef-Flash-GGUF Clef-Flash-Q4_K_M.gguf
   ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF Qwen3-Omni-30B-A3B-Instruct-Q4_K_M.gguf
   ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF mmproj-Qwen3-Omni-30B-A3B-Instruct-bf16.gguf

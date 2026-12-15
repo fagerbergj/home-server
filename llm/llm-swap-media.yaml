@@ -32,6 +32,26 @@ models:
       --port 9998
       --metrics
 
+  # Clef-2 (Qwen4-35B-A3B + joint schema head, /upstream/clef-2/v1/systemone): llama.cpp Q4_K_M + mmproj.
+  # -fit on keeps the ~20 GB MoE backbone on the 3090 while leaving the ~10.7 GB PLE/n-gram table in host RAM.
+  "clef-2":
+    concurrencyLimit: 1000
+    proxy: "http://127.0.0.1:9996"
+    checkEndpoint: /health
+    ttl: 3600
+    capabilities:
+      context: 16384
+      in: [text, image]
+      out: [decisions]
+    cmd: >
+      /app/llama-server
+      -m /root/.cache/huggingface/hub/models--ggml-org--Clef-2-GGUF/snapshots/0f829642292033e265c970c513f618e83ae95078/Clef-2-Q4_K_M.gguf
+      --mmproj /root/.cache/huggingface/hub/models--ggml-org--Clef-2-GGUF/snapshots/0f829642292033e265c970c513f618e83ae95078/mmproj-Clef-2-Q8_0.gguf --image-max-tokens 1024 --no-mmproj-offload
+      -fa on -c 16384 -b 16384 -ub 16384 -np 1
+      -fit on
+      --port 9996
+      --metrics
+
   # Clef-Flash 9B decisions (/upstream/clef-flash/v1/systemone): Q4_K_M, all layers on the 3090
   # (~6.7 GB weights). Resident decision model 2026-11-20 to 2026-11-22, on-demand since: JevBench public 0.814 vs
   # the 27B's 0.879 (all three quants benched), ~3x per-prompt throughput on the compute-bound
@@ -85,6 +105,7 @@ groups:
     swap: true
     exclusive: false
     members:
+      - clef-2
       - clef-flash
       - clef
       - qwen3-omni-30b
