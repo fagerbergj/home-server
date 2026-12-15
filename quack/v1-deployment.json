@@ -72,11 +72,17 @@
       ]
     },
     "clef": {
-      "baseUrl": "http://llm-swap:11436/upstream/clef/v1",
+      "baseUrl": "http://llm-swap:11436/v1",
       "api": "systemone",
       "models": {
         "clef": {
           "contextWindow": 8192,
+          "price": {
+            "input": 0.24
+          }
+        },
+        "clef-2": {
+          "contextWindow": 16384,
           "price": {
             "input": 0.24
           }
