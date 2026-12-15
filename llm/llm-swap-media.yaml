@@ -33,7 +33,8 @@ models:
       --metrics
 
   # Clef-2 (Qwen4-35B-A3B + joint schema head, /upstream/clef-2/v1/systemone): llama.cpp Q4_K_M + mmproj.
-  # -fit on keeps the ~20 GB MoE backbone on the 3090 while leaving the ~10.7 GB PLE/n-gram table in host RAM.
+  # -fit on keeps the ~20 GB MoE backbone on the 3090 while leaving the ~10.7 GB PLE/n-gram table in host RAM;
+  # --load-mode none --lazy-mode off loads PLE into RAM once at boot instead of faulting random rows off spinning ZFS.
   "clef-2":
     concurrencyLimit: 1000
     proxy: "http://127.0.0.1:9996"
@@ -47,6 +48,7 @@ models:
       /app/llama-server
       -m /root/.cache/huggingface/hub/models--ggml-org--Clef-2-GGUF/snapshots/0f829642292033e265c970c513f618e83ae95078/Clef-2-Q4_K_M.gguf
       --mmproj /root/.cache/huggingface/hub/models--ggml-org--Clef-2-GGUF/snapshots/0f829642292033e265c970c513f618e83ae95078/mmproj-Clef-2-Q8_0.gguf --image-max-tokens 1024 --no-mmproj-offload
+      --load-mode none --lazy-mode off
       -fa on -c 16384 -b 16384 -ub 16384 -np 1
       -fit on
       --port 9996
