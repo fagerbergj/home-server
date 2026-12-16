@@ -371,8 +371,30 @@
                 "prState": "open",
                 "draft": false
               }
+            }
+          },
+          "sdlc/dependabot-auto-merge-on-checks": {
+            "action": "github.merge_pull_request",
+            "params": {
+              "owner": "{{owner}}",
+              "repo": "{{repo}}",
+              "number": "{{number}}",
+              "headSha": "{{headSha}}",
+              "method": "squash"
             },
-            "dedupeKey": "dependabot-merge:{{fullRepo}}#{{number}}:{{headSha}}"
+            "on": {
+              "event": "github.pr.checks_completed",
+              "match": {
+                "author": "dependabot[bot]",
+                "state": "open",
+                "draft": false,
+                "conclusion": [
+                  "success",
+                  "neutral",
+                  "skipped"
+                ]
+              }
+            }
           },
           "sdlc/dependabot-alert-triage": {
             "agent": "quack",
