@@ -11,7 +11,7 @@ hooks:
 
 models:
   # Clef-2 (Qwen4-35B-A3B + joint schema head, /v1/systemone): resident default (`clef`, alias `clef-2`).
-  # llama.cpp b13304 Q4_K_M + mmproj: ~23.1 GB on the 3090 (16k ctx, 2x Clef v1) + 15.7 GB RSS in host RAM.
+  # llama.cpp b13435 Q4_K_M + mmproj: ~23.1 GB on the 3090 (16k ctx, 2x Clef v1) + 15.7 GB RSS in host RAM.
   # --load-mode none --lazy-mode off loads the 10.7 GB PLE/n-gram table sequentially into RAM once at startup
   # instead of faulting random 4 KB rows off spinning ZFS (1,675 tok/s sustained vs 452 tok/s under mmap).
   # Benchmarked 2026-12-15 vs Clef v1: 3.0-3.8x faster at 2k-6k tokens, sleeper judge p50 4.6s->1.25s, research 486s->340s (+0.015 score).

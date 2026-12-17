@@ -10,12 +10,12 @@ down:
 	-docker stop -t 120 $(CONTAINERS) 2>/dev/null
 
 images: strata-image
-	docker pull ghcr.io/ggml-org/llama.cpp:server-b12973
-	docker pull docker.io/stilldeadcode/radiance:2.6.0
+	docker pull ghcr.io/ggml-org/llama.cpp:server-b13409
+	docker pull docker.io/stilldeadcode/radiance:2.10.1
 	docker pull docker.io/stilldeadcode/vllm-radiance:0.9.3
 
 strata-image:
-	docker build -f strata.Dockerfile -t strata-server:0.2.28 .
+	docker build -f strata.Dockerfile -t strata-server:0.2.33 .
 
 # llama.cpp + a model's patch series (upstream/patched.Dockerfile); ccache shares ggml-hip between them.
 # Opt-in targets for cold-storage / fallback models; dry-run patches before bumping base commits.
