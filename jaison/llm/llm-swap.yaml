@@ -44,6 +44,11 @@ groups:
     swap: true
     exclusive: true
     members: ["inkling-2-mini"]
+  # On-demand Meta Muse-Glimmer-1.5-30B IQ8R + 4-bit DFlash2 (radiance:2.10.1 2x TP=2 DP).
+  "muse15":
+    swap: true
+    exclusive: true
+    members: ["muse-glimmer-1.5"]
 
 models:
   # Qwen3-Embedding-4B Q8 on the CPU (the cards belong to the big models); the media router reaches it through its peers list.
@@ -222,3 +227,32 @@ models:
       - "NAME=inkling"
     cmd: ${llm_dir}/run-inkling.sh
     cmdStop: docker stop -t 60 inkling-0 inkling-1
+
+  # Meta Muse-Glimmer-1.5-30B IQ8R + 4-bit FWHT128 DFlash2 via stilldeadcode/radiance:2.10.1 (2x TP=2 DP).
+  # 4.47M bf16 KV (2.24M/replica, 262k ctx), ~9.5s boot, adaptive DFlash2 (n=15), default reasoning_effort=xhigh.
+  "muse-glimmer-1.5":
+    concurrencyLimit: 1000
+    proxy: "http://127.0.0.1:9989"
+    checkEndpoint: /health
+    ttl: 3600
+    capabilities:
+      context: 262144
+      in: [text]
+      out: [text]
+      tools: true
+    metadata:
+      reasoning: true
+      maxTokens: 32768
+      thinkingLevelMap:
+        off: null
+        minimal: null
+        low: "low"
+        medium: "medium"
+        high: "high"
+        xhigh: "xhigh"
+        max: null
+    env:
+      - "PORT=9989"
+      - "NAME=muse15"
+    cmd: ${llm_dir}/run-muse15.sh
+    cmdStop: docker stop -t 60 muse15-0 muse15-1

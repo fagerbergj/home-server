@@ -60,6 +60,17 @@
             "cacheRead": 0.002
           }
         },
+        "muse-glimmer-1.5": {
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "images": false,
+          "price": {
+            "input": 0.06,
+            "output": 0.36,
+            "cacheRead": 0.003
+          }
+        },
         "qwen3-omni-30b": {
           "contextWindow": 32768,
           "maxTokens": 4096,
