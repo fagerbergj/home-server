@@ -71,6 +71,17 @@
             "cacheRead": 0.003
           }
         },
+        "nemochonk-nano": {
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "images": true,
+          "price": {
+            "input": 0.1,
+            "output": 0.4,
+            "cacheRead": 0.01
+          }
+        },
         "qwen3-omni-30b": {
           "contextWindow": 32768,
           "maxTokens": 4096,

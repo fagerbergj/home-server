@@ -49,6 +49,11 @@ groups:
     swap: true
     exclusive: true
     members: ["muse-glimmer-1.5"]
+  # On-demand Mistral 5 Nano (NemoChonk-Nano-95B-A7B) IQ8R + native MXFP4 + MTP + Vision (radiance:2.11.0 TP=4 all-VRAM).
+  "nemochonk":
+    swap: true
+    exclusive: true
+    members: ["nemochonk-nano"]
 
 models:
   # Qwen3-Embedding-4B Q8 on the CPU (the cards belong to the big models); the media router reaches it through its peers list.
@@ -256,3 +261,32 @@ models:
       - "NAME=muse15"
     cmd: ${llm_dir}/run-muse15.sh
     cmdStop: docker stop -t 60 muse15-0 muse15-1
+
+  # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview) IQ8R trunk + int8 head + native MXFP4 + MTP + Vision via stilldeadcode/radiance:2.11.0 (TP=4 all-VRAM).
+  # ~2.6M native FP8 KV (9.9x 262k), 16s boot, spec=2, 228 tok/s solo (244 coding), 392 @ B=2, 626 @ B=4, 1,046 @ B=8, 1,585 @ B=16.
+  "nemochonk-nano":
+    concurrencyLimit: 1000
+    proxy: "http://127.0.0.1:9988"
+    checkEndpoint: /health
+    ttl: 3600
+    capabilities:
+      context: 262144
+      in: [text, image]
+      out: [text]
+      tools: true
+    metadata:
+      reasoning: true
+      maxTokens: 32768
+      thinkingLevelMap:
+        off: null
+        minimal: null
+        low: "low"
+        medium: null
+        high: "high"
+        xhigh: null
+        max: "max"
+    env:
+      - "PORT=9988"
+      - "NAME=nemochonk"
+    cmd: ${llm_dir}/run-nemochonk.sh
+    cmdStop: docker stop -t 60 nemochonk

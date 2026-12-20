@@ -1,0 +1,27 @@
+# Radiance 2.11.0 TP=4 all-VRAM config for Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview IQ8R + native MXFP4).
+server:
+  host: 0.0.0.0
+  port: 9988
+  log: info
+  read-timeout: 300
+  write-timeout: 1800
+memory:
+  gpu-headroom-mib: 512
+cards: [0, 1, 2, 3]
+models:
+  nemochonk-nano:
+    model: /models/nemochonk-nano-iq8r.rad
+    tp: 4
+    kv-cache-dtype: fp8
+    embedding-placement: vram
+    vision-tower-placement: ram
+    max-num-seqs: 16
+    max-model-len: 262144
+    max-num-batched-tokens: 4096
+    num-speculative-tokens: 2
+    prefix-resume: nearest
+    reasoning-effort: high
+    reasoning-effort-map: "none=low,minimal=low,medium=high,xhigh=max"
+    temp: 1.0
+    top-p: 1.0
+    min-p: 0.005
