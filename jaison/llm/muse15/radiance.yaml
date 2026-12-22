@@ -1,20 +1,23 @@
-# Radiance 2.10.1 replica 1 (cards 2,3) for Meta Muse-Glimmer-1.5-30B IQ8R + 4-bit DFlash2.
+# Radiance 2.12.0 TP=4 (cards 0,1,2,3) for Meta Muse-Glimmer-1.5-30B IQ8R + IQ8R/U2 DFlash2 + Vision.
 server:
   host: 0.0.0.0
-  port: 9986
+  port: 9989
   log: info
   read-timeout: 300
   write-timeout: 1800
-cards: [2, 3]
+memory:
+  gpu-headroom-mib: 512
+cards: [0, 1, 2, 3]
 models:
   muse-glimmer-1.5:
-    model: /models/muse-glimmer-1.5-30b-iq8r-df2.rad
-    tp: 2
+    model: /models/muse-glimmer-1.5-30b-iq8r-u2df2.rad
+    tp: 4
     max-num-seqs: 16
     max-model-len: 262144
     kv-cache-dtype: bf16
-    embedding-placement: ram
+    embedding-placement: vram
     vision-tower-placement: ram
+    mm-max-patches: 16384
     num-speculative-tokens: 15
     draft-window: adaptive
     draft-depth0: on

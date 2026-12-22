@@ -64,7 +64,7 @@
           "contextWindow": 262144,
           "maxTokens": 32768,
           "reasoning": true,
-          "images": false,
+          "images": true,
           "price": {
             "input": 0.06,
             "output": 0.36,

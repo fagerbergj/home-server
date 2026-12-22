@@ -1,6 +1,6 @@
 .PHONY: up down images strata-image hy4-image mtp-image glm-image inkling-image
 
-CONTAINERS := qwen38-27b-vllm flash-next glm deepseek hy4 qwen4 qwen4-0 qwen4-1 embed mimo omni muse muse15-0 muse15-1 inkling nemochonk
+CONTAINERS := qwen38-27b-vllm flash-next glm deepseek hy4 qwen4 qwen4-0 qwen4-1 embed mimo omni muse muse15 inkling nemochonk
 
 up: images
 	docker compose up -d --build --force-recreate llm-swap
@@ -13,6 +13,7 @@ images: strata-image
 	docker pull ghcr.io/ggml-org/llama.cpp:server-b13409
 	docker pull docker.io/stilldeadcode/radiance:2.10.1
 	docker pull docker.io/stilldeadcode/radiance:2.11.0
+	docker pull docker.io/stilldeadcode/radiance:2.12.0
 	docker pull docker.io/stilldeadcode/vllm-radiance:0.9.3
 
 strata-image:
