@@ -19,11 +19,6 @@ groups:
     exclusive: false
     persistent: true
     members: ["qwen3-embed"]
-  # On-demand fallback (Strata strata-hy4 0.1.67 4-GPU expert-parallel, SQ-128 in VRAM, Engram-Q8 on NVMe + 32 GiB RAM LRU, GPU Vision).
-  "hy4":
-    swap: true
-    exclusive: true
-    members: ["hy4-flash"]
   # On-demand fallback: Qwen4-35B-A3B IQ8R-V4 + DFlash2 (radiance:2.13.0 2x TP=2 DP, spec=3, 2.28M bf16 KV, 1,721 tok/s @ B=16).
   "qwen4":
     swap: true
@@ -66,29 +61,6 @@ models:
       -c 16384 --parallel 4 -ub 4096 -b 4096
       --host 0.0.0.0 --port 9995 --metrics
     cmdStop: docker stop embed
-
-  # Tencent Hy4-flash 220B/A11B via Strata (strata-hy4 0.1.67 rx9070 HIP + DFly2 + GPU vision).
-  # SQ-128 100% in 128 GB VRAM (4-GPU expert-parallel, p2p=3/3), 262k FP16 KV (--batch 4), 32 GiB RAM Engram LRU.
-  # 66-71 tok/s decode @ 0k-32k, ~2,000 tok/s prefill, 31s cold boot.
-  # See run-hy4-strata.sh (run-hy4.sh kept as llama.cpp fallback).
-  "hy4-flash":
-    concurrencyLimit: 1000
-    proxy: "http://127.0.0.1:9991"
-    checkEndpoint: /health
-    ttl: 3600
-    capabilities:
-      context: 262144
-      in: [text, image]
-      out: [text]
-      tools: true
-    metadata:
-      reasoning: true
-      maxTokens: 32768
-    env:
-      - "PORT=9991"
-      - "NAME=hy4"
-    cmd: ${llm_dir}/run-hy4-strata.sh
-    cmdStop: docker stop -t 60 hy4
 
   # Qwen4-35B-A3B IQ8R-V4 + DFlash2 via stilldeadcode/radiance:2.13.0 (2x TP=2 DP behind LRU prefix-sticky proxy, Vision).
   # 2.28M lossless bf16 KV (1.140M/replica, 262k/session), 48 checkpoint slots/replica, prefix-resume: nearest,

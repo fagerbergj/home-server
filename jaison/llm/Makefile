@@ -9,7 +9,7 @@ down:
 	docker compose stop llm-swap
 	-docker stop -t 120 $(CONTAINERS) 2>/dev/null
 
-images: strata-image
+images:
 	docker pull ghcr.io/ggml-org/llama.cpp:server-b13642
 	docker pull docker.io/stilldeadcode/radiance:2.13.0
 
