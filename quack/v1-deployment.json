@@ -6,43 +6,20 @@
         "openai-completions",
         "systemone"
       ],
-      "capacity": 4,
+      "capacity": 8,
       "models": {
-        "qwen3.8-flash-next": {
-          "contextWindow": 262144,
-          "maxTokens": 32768,
-          "reasoning": true,
-          "images": true,
-          "price": {
-            "input": 0.15,
-            "output": 0.47,
-            "cacheRead": 0.015
-          }
-        },
-        "qwen3.8-27b": {
-          "contextWindow": 262144,
-          "maxTokens": 32768,
-          "reasoning": true,
-          "images": true,
-          "price": {
-            "input": 0.04,
-            "output": 2.5,
-            "cacheRead": 0.02
-          }
-        },
-        "hy4-flash": {
-          "contextWindow": 262144,
-          "maxTokens": 32768,
-          "thinkingBudget": 8192,
-          "reasoning": true,
-          "images": true,
-          "price": {
-            "input": 0.15,
-            "output": 0.6,
-            "cacheRead": 0.015
-          }
-        },
         "qwen4-35b": {
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "images": true,
+          "price": {
+            "input": 0.06,
+            "output": 0.36,
+            "cacheRead": 0.003
+          }
+        },
+        "qwen4-35b:pi": {
           "contextWindow": 262144,
           "maxTokens": 32768,
           "reasoning": true,
@@ -86,11 +63,16 @@
             "cacheRead": 0.01
           }
         },
-        "qwen3-omni-30b": {
-          "contextWindow": 32768,
-          "maxTokens": 4096,
+        "deepseek-v4.1-flash": {
+          "contextWindow": 524288,
+          "maxTokens": 65536,
+          "reasoning": true,
           "images": true,
-          "capacity": 1
+          "price": {
+            "input": 0.06,
+            "output": 0.36,
+            "cacheRead": 0.003
+          }
         },
         "clef": {
           "api": "systemone",
@@ -100,20 +82,11 @@
           "price": {
             "input": 0.24
           }
-        },
-        "clef-1": {
-          "api": "systemone",
-          "contextWindow": 8192,
-          "images": true,
-          "capacity": 1,
-          "price": {
-            "input": 0.24
-          }
         }
       },
       "hide": [
         "qwen3-embed",
-        "clef-flash"
+        "nemotron-asr"
       ]
     }
   },
@@ -458,7 +431,7 @@
     "home": {},
     "eval": {
       "settings": {
-        "maxConcurrency": 2
+        "maxConcurrency": 4
       }
     },
     "memory": {
