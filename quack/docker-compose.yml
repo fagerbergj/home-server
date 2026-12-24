@@ -9,7 +9,7 @@
 # the rest of the UI/API sits behind Authentik. Reuses llm-swap + qdrant from the
 # `llm` compose via the external llm_default network. Brings its own postgres.
 # quack-v1, the docker gate and the session image move together: a gate on another image refuses every create.
-x-quack-v1-image: &quack-v1-image ghcr.io/fagerbergj/quack:v1-f71311d5f5d7019c3feba533f62429e607290ace
+x-quack-v1-image: &quack-v1-image ghcr.io/fagerbergj/quack:v1-64ec894f533f72c47dee45ff47ba077517a915ec
 x-session-containers: &session-containers
   QUACK_SESSION_IMAGE: *quack-v1-image
   QUACK_SESSION_RUNTIME: runsc
@@ -129,7 +129,7 @@ services:
     restart: "no"
 
   # quack v1 (fagerbergj/quack): the distributor runs each session in its own runsc container (docker driver) and every
-  # extension (github, sleeper, remarkable, schedules, capacity) in-process. It reuses v0's GitHub App values from .env.
+  # extension (github, sleeper, remarkable, automations, capacity) in-process. It reuses v0's GitHub App values from .env.
   quack-v1:
     image: *quack-v1-image
     container_name: quack-v1
@@ -146,7 +146,7 @@ services:
       # The researcher's web_search, the same Exa key v0 uses.
       QUACK_EXA_API_KEY: ${QUACK_EXA_API_KEY}
       # The page reaches extension services through /apps/<name>/*; the distributor adds the token.
-      # Enables DELETE /sessions/:key for the schedules extension's retention sweep (D24).
+      # Enables DELETE /sessions/:key for the automations extension's retention sweep (D24).
       QUACK_ADMIN_TOKEN: ${QUACK_V1_SERVICE_TOKEN}
       # The public listener believes Authentik's identity header only with this secret beside it (#2220); Traefik adds it after forward-auth.
       QUACK_PROXY_SECRET: ${QUACK_PROXY_SECRET:?set QUACK_PROXY_SECRET in quack/.env}
