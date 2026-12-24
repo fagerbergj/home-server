@@ -53,8 +53,9 @@
           }
         },
         "deepseek-v4.1-flash": {
-          "contextWindow": 524288,
-          "maxTokens": 65536,
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "capacity": 1,
           "reasoning": true,
           "images": true,
           "price": {
