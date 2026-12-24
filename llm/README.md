@@ -1,6 +1,6 @@
 # Local LLM (`llm-swap-media` + `jaison/llm`)
 
-OpenAI-compatible LLM gateway backed by [llama-swap](https://github.com/mostlygeek/llama-swap). On `jason-server` (media box, RTX 3090 24 GB), `llm-swap-media` serves the local CUDA models (`clef`, `clef-flash`, `qwen3-omni-30b`) and peers to `jaison` (`192.168.50.202:11436`, 4× AMD Radeon AI Pro R9700 128 GB VRAM total) for all big models and CPU embeddings. Both `quack` and Traefik's public `/openai` route (`api/traefik/dynamic/llm.yml`) talk to `llm-swap-media`.
+OpenAI-compatible LLM gateway backed by [llama-swap](https://github.com/mostlygeek/llama-swap). On `jason-server` (media box, RTX 3090 24 GB), `llm-swap-media` serves `clef` (Clef-2) on the RTX 3090 and `nemotron-asr` (Nemotron 3.5 ASR Streaming 0.6B + Nemotron-3-Diarization via NeMo-Speech.cpp) persistently on CPU with zero GPU swapping, and peers to `jaison` (`192.168.50.202:11436`, 4× AMD Radeon AI Pro R9700 128 GB VRAM total) for all big models and CPU embeddings. Both `quack` and Traefik's public `/openai` route (`api/traefik/dynamic/llm.yml`) talk to `llm-swap-media`.
 
 ## Access
 
@@ -10,13 +10,12 @@ OpenAI-compatible LLM gateway backed by [llama-swap](https://github.com/mostlyge
 
 ## Model lineup
 
-### Media box (`llm/llm-swap-media.yaml`, RTX 3090 CUDA)
+### Media box (`llm/llm-swap-media.yaml`, RTX 3090 CUDA + CPU audio)
 
 | Key | Role | Notes |
 |---|---|---|
-| `clef` | Resident decision model (`ttl: 0`, preloaded) | Clef 27B Q4_K_M + mmproj, `-c 8192 -b 8192 -ub 8192 -np 1 -ngl 999` |
-| `clef-flash` | On-demand 9B decision model (`ttl: 3600`) | Clef-Flash Q4_K_M, `-c 32768 -b 16384 -ub 16384 -np 1 -ngl 999` |
-| `qwen3-omni-30b` | On-demand media reader (`ttl: 1800`) | Image + audio; swaps with `clef` in the `3090` group |
+| `clef` (`clef-2`) | Resident decision model (`ttl: 0`, preloaded) | Clef-2 Q4_K_M + mmproj on RTX 3090 (`-c 16384 -fa on -fit on`) |
+| `nemotron-asr` (`nemotron-3.5-asr`) | Persistent ASR + 8-speaker diarizer (`ttl: 0`, preloaded) | NeMo-Speech.cpp on CPU (0 MiB VRAM, zero GPU swap): Nemotron 3.5 ASR Streaming 0.6B Q8_0 + Nemotron-3-Diarization Q8_0 + ITN |
 
 ### Peered to `jaison` (`jaison/llm/llm-swap.yaml`, 4× R9700 + 128 GB RAM)
 
@@ -47,6 +46,17 @@ curl http://192.168.50.186:11436/v1/chat/completions \
 curl http://192.168.50.186:11436/v1/embeddings \
   -H 'content-type: application/json' \
   -d '{"model": "qwen3-embed", "input": "some text"}'
+
+# Audio transcription + 8-speaker diarization
+curl http://192.168.50.186:11436/v1/audio/transcriptions \
+  -F "model=nemotron-asr" \
+  -F "file=@recording.wav" \
+  -F "response_format=verbose_json" \
+  -F "diarization=true"
+
+# Standalone 8-speaker diarization
+curl http://192.168.50.186:11436/upstream/nemotron-asr/v1/audio/diarizations \
+  -F "file=@recording.wav"
 
 # List declared models
 curl http://192.168.50.186:11436/v1/models
