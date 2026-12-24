@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Meta Muse-Glimmer-1.5-30B IQ8R + IQ8R/U2 DFlash2 + Vision launcher for llama-swap via
-# stilldeadcode/radiance:2.12.0 (TP=4 all-VRAM across 4x R9700).
+# stilldeadcode/radiance:2.13.0 (TP=4 all-VRAM across 4x R9700).
 # Model: Danielkgr/Muse-Glimmer-1.5-30B-IQ8R-Radiance (muse-glimmer-1.5-30b-iq8r-u2df2.rad, 34.04 GiB:
 # IQ8R trunk + int8 head + IQ8R DFlash2 + U2 draft head + BF16 vision tower, 97.67% top-1 vs BF16).
 # Capacity: 8.47 GiB/card weights, 21.14 GiB/card bf16 KV (12.6 full 262k sessions, ~3.30M unified tok),
@@ -12,7 +12,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAME="${NAME:-muse15}"
 PORT="${PORT:-9989}"
-IMAGE="${IMAGE:-docker.io/stilldeadcode/radiance:2.12.0}"
+IMAGE="${IMAGE:-docker.io/stilldeadcode/radiance:2.13.0}"
 MODELS_DIR="${MODELS_DIR:-/mnt/cache/radiance}"
 VIDEO_GID="${VIDEO_GID:-44}"
 RENDER_GID="${RENDER_GID:-991}"

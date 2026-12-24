@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview) IQ8R trunk + int8 head + native MXFP4 experts +
-# MTP + Pixtral vision launcher for llama-swap via stilldeadcode/radiance:2.11.0 (TP=4 all-VRAM).
+# MTP + Pixtral vision launcher for llama-swap via stilldeadcode/radiance:2.13.0 (TP=4 all-VRAM).
 # Model: 1337Hero/nemochonk-nano-native-radiance (nemochonk-nano-iq8r.rad, 55.15 GiB, 2.11.0 build).
 # Capacity: 13.21 GiB/card weights, 15.75 GiB/card native FP8 KV (9.9 full 262k sessions, ~2.6M tok),
 # num-speculative-tokens=2, embedding-placement=vram, vision-tower-placement=ram, prefix-resume=nearest.
@@ -10,7 +10,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAME="${NAME:-nemochonk}"
 PORT="${PORT:-9988}"
-IMAGE="${IMAGE:-docker.io/stilldeadcode/radiance:2.11.0}"
+IMAGE="${IMAGE:-docker.io/stilldeadcode/radiance:2.13.0}"
 MODELS_DIR="${MODELS_DIR:-/mnt/cache/radiance}"
 VIDEO_GID="${VIDEO_GID:-44}"
 RENDER_GID="${RENDER_GID:-991}"

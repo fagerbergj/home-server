@@ -10,11 +10,8 @@ down:
 	-docker stop -t 120 $(CONTAINERS) 2>/dev/null
 
 images: strata-image
-	docker pull ghcr.io/ggml-org/llama.cpp:server-b13409
-	docker pull docker.io/stilldeadcode/radiance:2.10.1
-	docker pull docker.io/stilldeadcode/radiance:2.11.0
-	docker pull docker.io/stilldeadcode/radiance:2.12.0
-	docker pull docker.io/stilldeadcode/vllm-radiance:0.9.3
+	docker pull ghcr.io/ggml-org/llama.cpp:server-b13642
+	docker pull docker.io/stilldeadcode/radiance:2.13.0
 
 strata-image:
 	docker build -f strata.Dockerfile -t strata-server:0.2.33 .

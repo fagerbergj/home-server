@@ -19,37 +19,27 @@ groups:
     exclusive: false
     persistent: true
     members: ["qwen3-embed"]
-  # On-demand fallback (Strata strata-split-4-amd + DFlash2 + Vision, 199.6 tok/s decode, 416k INT8 KV).
-  "flash-next":
-    swap: true
-    exclusive: true
-    members: ["qwen3.8-flash-next"]
-  # On-demand fallback (vLLM FP8 TP4 + DFlash2 + rank-96 super-adapter LoRA).
-  "27b":
-    swap: true
-    exclusive: true
-    members: ["qwen3.8-27b"]
   # On-demand fallback (Strata strata-hy4 0.1.67 4-GPU expert-parallel, SQ-128 in VRAM, Engram-Q8 on NVMe + 32 GiB RAM LRU, GPU Vision).
   "hy4":
     swap: true
     exclusive: true
     members: ["hy4-flash"]
-  # On-demand fallback: Qwen4-35B-A3B IQ8R-V4 + DFlash2 (radiance:2.10.1 2x TP=2 DP, spec=3, 2.28M bf16 KV, 1,721 tok/s @ B=16).
+  # On-demand fallback: Qwen4-35B-A3B IQ8R-V4 + DFlash2 (radiance:2.13.0 2x TP=2 DP, spec=3, 2.28M bf16 KV, 1,721 tok/s @ B=16).
   "qwen4":
     swap: true
     exclusive: true
     members: ["qwen4-35b"]
-  # On-demand Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision (radiance:2.10.1 2x TP=2 DP).
+  # On-demand Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision (radiance:2.13.0 2x TP=2 DP).
   "inkling":
     swap: true
     exclusive: true
     members: ["inkling-2-mini"]
-  # Resident default: Meta Muse-Glimmer-1.5-30B IQ8R + IQ8R/U2 DFlash2 + Vision (radiance:2.12.0 TP=4 all-VRAM).
+  # Resident default: Meta Muse-Glimmer-1.5-30B IQ8R + IQ8R/U2 DFlash2 + Vision (radiance:2.13.0 TP=4 all-VRAM).
   "muse15":
     swap: false
     exclusive: true
     members: ["muse-glimmer-1.5"]
-  # On-demand Mistral 5 Nano (NemoChonk-Nano-95B-A7B) IQ8R + native MXFP4 + MTP + Vision (radiance:2.11.0 TP=4 all-VRAM).
+  # On-demand Mistral 5 Nano (NemoChonk-Nano-95B-A7B) IQ8R + native MXFP4 + MTP + Vision (radiance:2.13.0 TP=4 all-VRAM).
   "nemochonk":
     swap: true
     exclusive: true
@@ -70,89 +60,16 @@ models:
     cmd: >
       docker run --rm --init --name embed --no-healthcheck
       -v ${hf}:/root/.cache/huggingface:ro -p 127.0.0.1:9995:9995
-      ghcr.io/ggml-org/llama.cpp:server-b13409
+      ghcr.io/ggml-org/llama.cpp:server-b13642
       -m /root/.cache/huggingface/hub/models--Qwen--Qwen3-Embedding-4B-GGUF/snapshots/f4602530db1d980e16da9d7d3a70294cf5c190be/Qwen3-Embedding-4B-Q8_0.gguf
       --embedding --pooling last -ngl 0 -t 24
       -c 16384 --parallel 4 -ub 4096 -b 4096
       --host 0.0.0.0 --port 9995 --metrics
     cmdStop: docker stop embed
 
-  # Qwen3.8-Flash-Next via Strata v0.2.33 / engine 0.1.83 (strata-split-4-amd + DFlash2 + GPU Vision, UD-Q4_K_XL).
-  # Resident default: 199.6 tok/s coding decode, 167 tok/s 4-way aggregate, 416k INT8 KV (262k ctx, 8 lanes),
-  # 32.6s cold boot. See run-flashnext-strata.sh.
-  "qwen3.8-flash-next":
-    concurrencyLimit: 1000   # backpressure is the engine's (Strata queues past its 8 lanes); the router must not 429 quack's judge fan-out
-    proxy: "http://127.0.0.1:9994"
-    checkEndpoint: /health
-    ttl: 3600
-    capabilities:
-      context: 262144
-      in: [text, image]
-      out: [text]
-      tools: true
-    metadata:
-      reasoning: true
-      maxTokens: 32768
-      thinkingLevelMap:
-        off: "none"
-        minimal: null
-        low: "low"
-        medium: "medium"
-        high: null
-        xhigh: "xhigh"
-        max: null
-    env:
-      - "PORT=9994"
-      - "NAME=flash-next"
-    cmd: ${llm_dir}/run-flashnext-strata.sh
-    cmdStop: docker stop -t 60 flash-next
-
-  # vLLM TP=4, FP8 weights (harness-hub super-adapter offline-merged via merge-lora-fp8.py) + DFlash2 draft.
-  # 131 tok/s single-stream decode (vs 73 tok/s with runtime LoRA), 1.18M bf16 KV pool (4.5x @ 262k). On-demand fallback.
-  "qwen3.8-27b":
-    concurrencyLimit: 1000
-    proxy: "http://127.0.0.1:9993"
-    checkEndpoint: /health
-    useModelName: qwen3.8-27b-vllm
-    ttl: 3600
-    capabilities:
-      context: 262144
-      in: [text, image]
-      out: [text]
-      tools: true
-    metadata:
-      reasoning: true
-      maxTokens: 32768
-      thinkingLevelMap:
-        off: "none"
-        minimal: null
-        low: "low"
-        medium: "medium"
-        high: null
-        xhigh: "xhigh"
-        max: null
-    env:
-      - "GPU=0,1,2,3"
-      - "TP=4"
-      - "MAXLEN=262144"
-      - "MAXSEQS=6"   # bf16 KV pool ~1.18M tokens = 4.5 worst-case 262k seqs; vLLM queues beyond that, never OOMs
-      - "KV_DTYPE=bfloat16"   # ~1 pt quality over fp8 KV; no measured speed cost on gfx1201
-      - "PORT=9993"
-      - "NAME=qwen38-27b-vllm"
-      - "IMAGE=docker.io/stilldeadcode/vllm-radiance:0.9.3"
-      - "MODEL_DIR=/mnt/cache/vllm/qwen3.8-27b-super-fp8"   # super-adapter merged offline into Qwen block-fp8
-      - "QUANT=fp8"   # official Qwen block-fp8; launcher defaults to auto_gptq for AutoRound
-      - "DRAFT_DIR=/mnt/cache/vllm/qwen3.8-27b-dflash2-int4"
-      - "CACHE_DIR=/mnt/cache/vllm/cache"
-      - "REASONING_EFFORT=medium"
-      - "MAX_NEW_TOKENS=32768"   # 16k cut heavy plan-writing steps mid-think (empty outputs)
-      - "PATCH_DIR=/home/jason/workspace/home-server/jaison/llm/vllm-patches"   # macros do not expand in env
-    cmd: ${llm_dir}/run-jaison.sh
-    cmdStop: docker stop -t 120 qwen38-27b-vllm   # hard kills of a TP vLLM wedge the GPU (MES/sdma reset); let it drain
-
   # Tencent Hy4-flash 220B/A11B via Strata (strata-hy4 0.1.67 rx9070 HIP + DFly2 + GPU vision).
-  # SQ-128 100% in 128 GB VRAM (4-GPU expert-parallel, p2p=3/3), 262k FP16 KV, 32 GiB RAM Engram LRU.
-  # 66-71 tok/s decode @ 0k-32k, ~2,000 tok/s prefill, 31s cold boot. Single-stream (1 req at a time).
+  # SQ-128 100% in 128 GB VRAM (4-GPU expert-parallel, p2p=3/3), 262k FP16 KV (--batch 4), 32 GiB RAM Engram LRU.
+  # 66-71 tok/s decode @ 0k-32k, ~2,000 tok/s prefill, 31s cold boot.
   # See run-hy4-strata.sh (run-hy4.sh kept as llama.cpp fallback).
   "hy4-flash":
     concurrencyLimit: 1000
@@ -173,7 +90,7 @@ models:
     cmd: ${llm_dir}/run-hy4-strata.sh
     cmdStop: docker stop -t 60 hy4
 
-  # Qwen4-35B-A3B IQ8R-V4 + DFlash2 via stilldeadcode/radiance:2.10.1 (2x TP=2 DP behind LRU prefix-sticky proxy, Vision).
+  # Qwen4-35B-A3B IQ8R-V4 + DFlash2 via stilldeadcode/radiance:2.13.0 (2x TP=2 DP behind LRU prefix-sticky proxy, Vision).
   # 2.28M lossless bf16 KV (1.140M/replica, 262k/session), 48 checkpoint slots/replica, prefix-resume: nearest,
   # num-speculative-tokens: 3, native Qwen4 tool/reasoning parsers + OpenAI reasoning_effort (default high).
   # Measured 2026-12-07: 19.4s cold boot, 254 tok/s solo (high) / 303 (none), 1,157 @ B=8, 1,721 @ B=16.
@@ -204,7 +121,7 @@ models:
     cmd: ${llm_dir}/run-qwen4.sh
     cmdStop: docker stop -t 120 qwen4-0 qwen4-1
 
-  # Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision via stilldeadcode/radiance:2.10.1 (2x TP=2 DP).
+  # Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision via stilldeadcode/radiance:2.13.0 (2x TP=2 DP).
   # 2.85M bf16 KV (200k ctx), 9.7s boot, 246.7 tok/s solo, 1,005 @ B=8, 1,618.5 @ B=16 (101/stream).
   "inkling-2-mini":
     concurrencyLimit: 1000
@@ -233,7 +150,7 @@ models:
     cmd: ${llm_dir}/run-inkling.sh
     cmdStop: docker stop -t 60 inkling-0 inkling-1
 
-  # Meta Muse-Glimmer-1.5-30B IQ8R + IQ8R/U2 DFlash2 + Vision via stilldeadcode/radiance:2.12.0 (TP=4 all-VRAM).
+  # Meta Muse-Glimmer-1.5-30B IQ8R + IQ8R/U2 DFlash2 + Vision via stilldeadcode/radiance:2.13.0 (TP=4 all-VRAM).
   # 3.30M unified bf16 KV (12.6x 262k), 12.1s boot, 0.76s vision, adaptive DFlash2 (n=15), default reasoning_effort=xhigh.
   # Measured 2026-12-22: 275.6 tok/s @ B=1, 440.3 @ B=2, 719.0 @ B=4, 958.4 @ B=8.
   "muse-glimmer-1.5":
@@ -263,7 +180,7 @@ models:
     cmd: ${llm_dir}/run-muse15.sh
     cmdStop: docker stop -t 60 muse15
 
-  # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview) IQ8R trunk + int8 head + native MXFP4 + MTP + Vision via stilldeadcode/radiance:2.11.0 (TP=4 all-VRAM).
+  # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview) IQ8R trunk + int8 head + native MXFP4 + MTP + Vision via stilldeadcode/radiance:2.13.0 (TP=4 all-VRAM).
   # ~2.6M native FP8 KV (9.9x 262k), 16s boot, spec=2, 228 tok/s solo (244 coding), 392 @ B=2, 626 @ B=4, 1,046 @ B=8, 1,585 @ B=16.
   "nemochonk-nano":
     concurrencyLimit: 1000
