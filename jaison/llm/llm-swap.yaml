@@ -72,8 +72,6 @@ models:
   # num-speculative-tokens: 3, native Qwen4 tool/reasoning parsers + OpenAI reasoning_effort (default high).
   # Measured 2026-12-07: 19.4s cold boot, 254 tok/s solo (high) / 303 (none), 1,157 @ B=8, 1,721 @ B=16.
   "qwen4-35b":
-    aliases:
-      - "qwen4-35b:pi"
     concurrencyLimit: 1000
     proxy: "http://127.0.0.1:9992"
     checkEndpoint: /health

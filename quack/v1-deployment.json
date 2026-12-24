@@ -19,17 +19,6 @@
             "cacheRead": 0.003
           }
         },
-        "qwen4-35b:pi": {
-          "contextWindow": 262144,
-          "maxTokens": 32768,
-          "reasoning": true,
-          "images": true,
-          "price": {
-            "input": 0.06,
-            "output": 0.36,
-            "cacheRead": 0.003
-          }
-        },
         "inkling-2-mini": {
           "contextWindow": 200000,
           "maxTokens": 32768,
