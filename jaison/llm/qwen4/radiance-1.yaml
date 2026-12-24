@@ -21,3 +21,6 @@ models:
     prefix-resume: nearest
     reasoning-effort: high
     num-speculative-tokens: 3
+    max-lora-rank: 32
+    lora:
+      - pi=/models/loras/qwen4-35b-pi
