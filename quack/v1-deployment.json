@@ -82,11 +82,31 @@
           "price": {
             "input": 0.24
           }
+        },
+        "qwen3.8-flash-next": {
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "images": true
+        },
+        "qwen3.8-27b": {
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "images": true
+        },
+        "qwen3-omni-30b": {
+          "contextWindow": 32768,
+          "maxTokens": 4096,
+          "images": true
         }
       },
       "hide": [
         "qwen3-embed",
-        "nemotron-asr"
+        "nemotron-asr",
+        "qwen3.8-flash-next",
+        "qwen3.8-27b",
+        "qwen3-omni-30b"
       ]
     }
   },
