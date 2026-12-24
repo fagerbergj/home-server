@@ -1,0 +1,36 @@
+# Radiance 2.13.0 TP=4 expert-tiered config for DeepSeek-V4.1-Flash-1214 IQ2_XXS + Vision + DSpark (k=5).
+server:
+  host: 0.0.0.0
+  port: 9986
+  log: info
+  read-timeout: 300
+  write-timeout: 1800
+memory:
+  gpu-headroom-mib: 128
+scheduler:
+  load-timeout: 1800s
+cards: [0, 1, 2, 3]
+models:
+  deepseek-v4.1-flash:
+    model: /models/deepseek-v4.1-flash-1214-iq2xxs-vision-dspark.rad
+    tp: 4
+    tp-wire: exact
+    max-num-seqs: 8
+    max-model-len: 524288
+    max-num-batched-tokens: 4096
+    kv-cache-dtype: fp8
+    placement: expert_tiered
+    host-pool-mib: 61440
+    ngram-placement: disk
+    vision-tower-placement: ram
+    prefix-cache-mib: 6144
+    prefix-resume: nearest
+    num-speculative-tokens: 5
+    dspark-walk: "on"
+    draft-suffix: "on"
+    draft-suffix-max: 5
+    temp: 1.0
+    top-p: 1.0
+    min-p: 0.02
+    default-max-tokens: 65536
+    override-chat-template: /etc/ds41-chat-template.jinja
