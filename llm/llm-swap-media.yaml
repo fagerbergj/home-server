@@ -96,4 +96,5 @@ peers:
     models:
       - qwen3-embed
       - qwen4-35b
+      - qwen4-35b:pi
       - add .*
