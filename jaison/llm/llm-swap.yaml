@@ -39,11 +39,6 @@ groups:
     swap: true
     exclusive: true
     members: ["nemochonk-nano"]
-  # On-demand DeepSeek-V4.1-Flash-1214 IQ2_XXS + BF16 Vision + DSpark (radiance:2.13.0 TP=4 expert-tiered + NVMe Engram).
-  "ds41":
-    swap: true
-    exclusive: true
-    members: ["deepseek-v4.1-flash"]
 
 models:
   # Qwen3-Embedding-4B Q8 on the CPU (the cards belong to the big models); the media router reaches it through its peers list.
@@ -185,32 +180,3 @@ models:
       - "NAME=nemochonk"
     cmd: ${llm_dir}/run-nemochonk.sh
     cmdStop: docker stop -t 60 nemochonk
-
-  # DeepSeek-V4.1-Flash-1214 IQ2_XXS + BF16 Vision + DSpark (k=5) via stilldeadcode/radiance:2.13.0 (TP=4 expert-tiered).
-  # Tuned for B=1..2 VRAM residency: 103 GiB iq4_nl Engram on NVMe (io_uring), 262k fp8 MLA KV, host draft experts, low reasoning default.
-  "deepseek-v4.1-flash":
-    concurrencyLimit: 1000
-    proxy: "http://127.0.0.1:9986"
-    checkEndpoint: /health
-    ttl: 3600
-    capabilities:
-      context: 262144
-      in: [text, image]
-      out: [text]
-      tools: true
-    metadata:
-      reasoning: true
-      maxTokens: 32768
-      thinkingLevelMap:
-        off: "none"
-        minimal: "low"
-        low: "low"
-        medium: "low"
-        high: "high"
-        xhigh: "high"
-        max: "max"
-    env:
-      - "PORT=9986"
-      - "NAME=ds41"
-    cmd: ${llm_dir}/run-ds41.sh
-    cmdStop: docker stop -t 60 ds41

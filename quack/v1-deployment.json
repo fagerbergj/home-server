@@ -52,18 +52,6 @@
             "cacheRead": 0.01
           }
         },
-        "deepseek-v4.1-flash": {
-          "contextWindow": 262144,
-          "maxTokens": 32768,
-          "capacity": 1,
-          "reasoning": true,
-          "images": true,
-          "price": {
-            "input": 0.06,
-            "output": 0.36,
-            "cacheRead": 0.003
-          }
-        },
         "clef": {
           "api": "systemone",
           "contextWindow": 16384,
