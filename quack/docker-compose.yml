@@ -9,7 +9,7 @@
 # the rest of the UI/API sits behind Authentik. Reuses llm-swap + qdrant from the
 # `llm` compose via the external llm_default network. Brings its own postgres.
 # quack-v1, the docker gate and the session image move together: a gate on another image refuses every create.
-x-quack-v1-image: &quack-v1-image ghcr.io/fagerbergj/quack:v1-34c5c1c024e1701a56f0bf5a02d928a42e3045b4
+x-quack-v1-image: &quack-v1-image ghcr.io/fagerbergj/quack:v1-b4337b32ce300c5b72b7cf064c483f3b49a84ca5
 x-session-containers: &session-containers
   QUACK_SESSION_IMAGE: *quack-v1-image
   QUACK_SESSION_RUNTIME: runsc
