@@ -423,7 +423,72 @@
     "home": {},
     "eval": {
       "settings": {
-        "maxConcurrency": 4
+        "maxConcurrency": 4,
+        "constitution": {
+          "guidance": "Short, accurate, to-the-point output. Lead with the answer. No flowery language, filler, hype, jargon, or hedging.",
+          "preferences": [
+            {
+              "text": "Lead with the answer or takeaway; keep responses short, accurate, and to the point",
+              "modalities": ["all"],
+              "importance": "high"
+            },
+            {
+              "text": "Do not leak process or investigation steps into the answer — present the result directly and use progressive disclosure for supporting details",
+              "modalities": ["all"],
+              "importance": "high"
+            },
+            {
+              "text": "Cut flowery language, filler, hedging, and wordy stock phrases (\"in order to\", \"is able to\", \"at this point in time\")",
+              "modalities": ["prose"],
+              "importance": "high"
+            },
+            {
+              "text": "State what software actually does instead of anthropomorphizing it (\"wants\", \"decides\", \"refuses\", \"complains\")",
+              "modalities": ["prose"],
+              "importance": "medium"
+            },
+            {
+              "text": "Focus each paragraph on one topic; pull 3+ parallel items or options into a parallel list or table",
+              "modalities": ["prose"],
+              "importance": "medium"
+            },
+            {
+              "text": "Use one consistent name per concept; never blame the user in errors or docs — state the problem and concrete fix",
+              "modalities": ["prose"],
+              "importance": "medium"
+            },
+            {
+              "text": "Proposals and decision records must state the concrete ask and weigh real downsides and alternatives fairly",
+              "modalities": ["analysis"],
+              "importance": "medium"
+            },
+            {
+              "text": "Flag real defects (swallowed errors, unbounded retries or caches, N+1 loops, flaky or tautological tests) and skip style nitpicks",
+              "modalities": ["code"],
+              "importance": "high"
+            },
+            {
+              "text": "Reject placeholder stubs, leaky abstractions, hand-rolled stdlib replacements, and unexplained linter or type suppressions",
+              "modalities": ["code"],
+              "importance": "high"
+            },
+            {
+              "text": "Comments must explain why or a non-obvious constraint — never restate code, narrate git history, hedge, or run into essays",
+              "modalities": ["code"],
+              "importance": "medium"
+            },
+            {
+              "text": "Calm, scannable rows: 1 headline, 1 single-fact subtitle, and 1 right-aligned signal — never cram multiple facts on one line with middots or spaces",
+              "modalities": ["ui"],
+              "importance": "high"
+            },
+            {
+              "text": "Avoid visual clutter: no badge rainbows, repeated boxed primary buttons, garish CTA rows, or unhelpful subtext",
+              "modalities": ["ui"],
+              "importance": "high"
+            }
+          ]
+        }
       }
     },
     "memory": {
