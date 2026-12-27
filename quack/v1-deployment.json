@@ -397,6 +397,16 @@
             "title": "{{name}}",
             "dedupeKey": "{{id}}:{{version}}",
             "input": "{\"id\":\"{{id}}\",\"name\":\"{{name}}\",\"version\":\"{{version}}\"}"
+          },
+          "homelab/daily-update-check": {
+            "action": "homelab.check_updates",
+            "cron": "0 2 * * *",
+            "tz": "America/Chicago"
+          },
+          "homelab/daily-db-backup": {
+            "action": "homelab.backup_db",
+            "cron": "0 3 * * *",
+            "tz": "America/Chicago"
           }
         }
       }
@@ -404,6 +414,7 @@
     "capacity": {},
     "contracts": {},
     "doctor": {},
+    "homelab": {},
     "mockups": {},
     "news": {},
     "home": {},
