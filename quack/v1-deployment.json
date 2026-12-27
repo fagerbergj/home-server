@@ -400,15 +400,15 @@
           },
           "homelab/daily-update-check": {
             "agent": "quack",
-            "cron": "0 2 * * *",
+            "cron": "0 3 * * *",
             "tz": "America/Chicago",
             "sessionKey": "homelab:updates",
             "title": "Nightly Homelab Updates",
-            "input": "Load the homelab-updates skill and run the nightly homelab container update check, release-note safety triage, safe auto-deploy, and update digest."
+            "input": "Load the homelab-updates skill. Komodo already ran Global Auto Update at 2am for low-risk stacks; review what Komodo updated overnight, research release notes for any remaining major/held-back updates (plus notable changes from overnight auto-updates), and seal a homelab.update_digest artifact if anything changed or needs attention."
           },
           "homelab/daily-db-backup": {
             "action": "homelab.backup_db",
-            "cron": "0 3 * * *",
+            "cron": "30 3 * * *",
             "tz": "America/Chicago"
           }
         }
