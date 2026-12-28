@@ -410,6 +410,14 @@
             "action": "homelab.backup_db",
             "cron": "30 3 * * *",
             "tz": "America/Chicago"
+          },
+          "news-digest": {
+            "agent": "quack",
+            "cron": "0 7 * * *",
+            "tz": "America/Chicago",
+            "sessionKey": "news:reports",
+            "title": "News Report",
+            "input": "Load the news-curator skill and run today's News Report curation pass (triggered_by=\"automations\"). Poll configured feeds, scout the web for notable AI/local-inference/tooling releases, verify primary sources with web_fetch, persist the report via news_publish_report (or finish quietly if nothing meets the signal bar), and seal news.report via deliver_artifact."
           }
         }
       }
