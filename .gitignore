@@ -10,6 +10,9 @@ __pycache__/
 plex/config/
 minecraft/data/
 photos/config/
+photos/cache/
+photos/ml-cache/
+photos/postgres/
 llm/config/
 adblock/conf/
 adblock/work/
