@@ -62,7 +62,7 @@ models:
       --host 0.0.0.0 --port 9995 --metrics
     cmdStop: docker stop embed
 
-  # Qwen4-35B-A3B IQ8R-V4 + DFlash2 via stilldeadcode/radiance:2.13.0 (2x TP=2 DP behind LRU prefix-sticky proxy, Vision).
+  # Qwen4-35B-A3B IQ8R-V4 + DFlash2 via stilldeadcode/radiance:2.14.0 (2x TP=2 DP behind LRU prefix-sticky proxy, Vision).
   # 2.28M lossless bf16 KV (1.140M/replica, 262k/session), 48 checkpoint slots/replica, prefix-resume: nearest,
   # num-speculative-tokens: 3, native Qwen4 tool/reasoning parsers + OpenAI reasoning_effort (default high).
   # Measured 2026-12-07: 19.4s cold boot, 254 tok/s solo (high) / 303 (none), 1,157 @ B=8, 1,721 @ B=16.
@@ -93,7 +93,7 @@ models:
     cmd: ${llm_dir}/run-qwen4.sh
     cmdStop: docker stop -t 120 qwen4-0 qwen4-1
 
-  # Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision via stilldeadcode/radiance:2.13.0 (2x TP=2 DP).
+  # Thinking Machines Inkling-2-Mini IQ4R-V4 + DFlash2 + Vision via stilldeadcode/radiance:2.14.0 (2x TP=2 DP).
   # 2.85M bf16 KV (200k ctx), 9.7s boot, 246.7 tok/s solo, 1,005 @ B=8, 1,618.5 @ B=16 (101/stream).
   "inkling-2-mini":
     concurrencyLimit: 1000
@@ -122,7 +122,7 @@ models:
     cmd: ${llm_dir}/run-inkling.sh
     cmdStop: docker stop -t 60 inkling-0 inkling-1
 
-  # Meta Muse-Glimmer-1.5-30B IQ8R + IQ8R/U2 DFlash2 + Vision via stilldeadcode/radiance:2.13.0 (TP=4 all-VRAM).
+  # Meta Muse-Glimmer-1.5-30B IQ8R + IQ8R/U2 DFlash2 + Vision via stilldeadcode/radiance:2.14.0 (TP=4 all-VRAM).
   # 3.30M unified bf16 KV (12.6x 262k), 12.1s boot, 0.76s vision, adaptive DFlash2 (n=15), default reasoning_effort=xhigh.
   # Measured 2026-12-22: 275.6 tok/s @ B=1, 440.3 @ B=2, 719.0 @ B=4, 958.4 @ B=8.
   "muse-glimmer-1.5":
@@ -152,7 +152,7 @@ models:
     cmd: ${llm_dir}/run-muse15.sh
     cmdStop: docker stop -t 60 muse15
 
-  # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview) IQ8R trunk + int8 head + native MXFP4 + MTP + Vision via stilldeadcode/radiance:2.13.0 (TP=4 all-VRAM).
+  # Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview) IQ8R trunk + int8 head + native MXFP4 + MTP + Vision via stilldeadcode/radiance:2.14.0 (TP=4 all-VRAM).
   # ~2.6M native FP8 KV (9.9x 262k), 16s boot, spec=2, 228 tok/s solo (244 coding), 392 @ B=2, 626 @ B=4, 1,046 @ B=8, 1,585 @ B=16.
   "nemochonk-nano":
     concurrencyLimit: 1000
