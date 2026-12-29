@@ -200,6 +200,7 @@ These never need to leave the tailnet — no NPM proxy host, no Authentik route.
 - llm-swap API (`:11436`) — no auth on the upstream; tailnet membership is the access boundary
 - deepwiki (`:3007`) — no auth of its own, and it indexes `home-server`, so tailnet membership is the access boundary. Deliberately no NPM proxy host: its Traefik router exists but nothing public routes to it.
 - Grafana (`:3004`) — admin-only metrics dashboard
+- Tautulli (`:8124`) — Plex streaming analytics; reads Plex logs/API, no public exposure needed
 - Uptime Kuma (`:3001`) — personal status board, not a public status page
 
 No NPM proxy hosts exist for `dashboard.`, `status.`, or `llm-api.`; the wildcard cert covers the namespace if you ever add a public host.

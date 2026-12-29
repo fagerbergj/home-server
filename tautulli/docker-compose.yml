@@ -1,0 +1,13 @@
+services:
+  tautulli:
+    image: lscr.io/linuxserver/tautulli:latest
+    container_name: tautulli
+    environment:
+      - PUID=999    # run: id plex (same UID as plex so it can read its config)
+      - PGID=1002   # run: getent group plex-ro
+      - TZ=America/Chicago
+    volumes:
+      - ./config:/config
+    ports:
+      - "8124:8181"
+    restart: unless-stopped

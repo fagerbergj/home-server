@@ -44,6 +44,7 @@ home-server/
 ├── audiobooks/       # Audiobookshelf
 ├── updater/          # Watchtower (auto-updates) + Diun (update notifications)
 ├── monitoring/       # Grafana + Prometheus + Uptime Kuma
+├── tautulli/         # Tautulli (Plex streaming analytics)
 ├── passwords/        # Vaultwarden password manager
 ├── adblock/          # AdGuard Home DNS ad blocker
 ├── notes/            # rmfakecloud (reMarkable cloud emulator)

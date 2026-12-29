@@ -68,6 +68,7 @@ Reachable only from devices enrolled in the tailnet. MagicDNS resolves `jason-se
 | Traefik dashboard | `http://jason-server:8091/dashboard/` |
 | AdGuard Home | `http://jason-server:3003` |
 | Grafana | `http://jason-server:3004` |
+| Tautulli | `http://jason-server:8124` |
 | Uptime Kuma | `http://jason-server:3001` |
 | qBittorrent | `http://jason-server:8080` |
 | Sonarr | `http://jason-server:8989` |

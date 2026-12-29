@@ -24,6 +24,10 @@ Settings > Transcoder > check **Use hardware acceleration when available**
 
 To verify: start a stream that forces a transcode and check Settings > Dashboard — you should see `(hw)` next to the session.
 
+## Analytics
+
+Streaming history, buffering events, and transcode stats are tracked by [Tautulli](../tautulli/README.md) (`http://jason-server:8124`, tailnet-only).
+
 ## Remote Access
 
 Settings > Remote Access > check **Enable Remote Access**
