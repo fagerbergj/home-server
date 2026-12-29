@@ -1,15 +1,17 @@
 # quack — GitHub PR-review bot (github.com/fagerbergj/quack).
-# PINNED to a release tag (quack's cd.yaml publishes an immutable X.Y.Z on `git tag
-# vX.Y.Z && git push`). A pinned tag does NOT move, so Watchtower does not auto-update
-# it — bump the tag below and `docker compose up -d` to deploy a new release. (Switch
-# back to `:latest` to resume continuous auto-deploy of every merge to main.) The GHCR
-# package must be PUBLIC to pull without credentials.
+# Tracks the moving `:v1` channel tag (quack's v1.yaml publishes both immutable
+# `v1-<sha>` and moving `v1` on every green main push). Komodo polls `:v1`
+# (`poll_for_updates: true`, `auto_update: false`) and its `pre_deploy` hook runs
+# read-only `validate.ts` and `docker stop -t 30 quack-v1` before recreating
+# `quack-docker-gate` + `quack-v1` together. To roll back, temporarily set the
+# anchor below (and in Komodo) to `v1-<previous-sha>`. The GHCR package must be
+# PUBLIC to pull without credentials.
 # Ingress: NPM (TLS) → Traefik `api` entrypoint (:8090) → this container on
 # api_gateway. The /github/webhook path is PUBLIC (GitHub HMAC-verifies);
 # the rest of the UI/API sits behind Authentik. Reuses llm-swap + qdrant from the
 # `llm` compose via the external llm_default network. Brings its own postgres.
 # quack-v1, the docker gate and the session image move together: a gate on another image refuses every create.
-x-quack-v1-image: &quack-v1-image ghcr.io/fagerbergj/quack:v1-534fa44a285f9dcf8b0728ef85f21d05fcbefc94
+x-quack-v1-image: &quack-v1-image ghcr.io/fagerbergj/quack:v1
 x-session-containers: &session-containers
   QUACK_SESSION_IMAGE: *quack-v1-image
   QUACK_SESSION_RUNTIME: runsc
