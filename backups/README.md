@@ -64,9 +64,9 @@ sudo crontab -l | grep backup
 
 See [setup.md → Restore](setup.md#restore) for the full procedures. Three common scenarios:
 
-1. **One file deleted by accident** — restore from local: `cp /mnt/personal/backups/<date>/<service>/<file> ...`
-2. **Service config corrupted** — restore from local: replace the service's `config/` dir with the backup version
-3. **Server destroyed (fire / theft / total disk failure)** — bootstrap a fresh server, decrypt env.gpg with `BACKUP_GPG_PASSPHRASE`, run `restic restore` from B2 to rebuild the irreplaceable subset
+- **One file deleted by accident** — restore from local: `cp /mnt/personal/backups/<date>/<service>/<file> ...`
+- **Service config corrupted** — restore from local: replace the service's `config/` dir with the backup version
+- **Server destroyed (fire / theft / total disk failure)** — bootstrap a fresh server, decrypt `env.gpg` with `BACKUP_GPG_PASSPHRASE`, and run `restic restore` from B2 to rebuild the irreplaceable subset
 
 ## Verify it actually works
 

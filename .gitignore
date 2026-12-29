@@ -21,20 +21,25 @@ monitoring/lib/
 monitoring/prometheus/data/
 monitoring/node-textfile/
 monitoring/uptime-kuma/
+monitoring/tempo/data/
 networking/data/
 headscale/data/
+networking/openwrt/dumps/
 networking/letsencrypt/
 passwords/data/
 torrent/config/
 torrent/prowlarr/
 torrent/sonarr/
 torrent/radarr/
+torrent/jackett/
+torrent/tailscale-vpn-state/
 torrent/configarr/dockerrepos/
 torrent/configarr/config/secrets.yml
 notes/rmfakecloud-data/
 installer-rm12.sh
 api/data/
 langfuse/data/
+tautulli/config/
 
 # .* above hides .github/ too; templates and workflows must be tracked.
 !.github/

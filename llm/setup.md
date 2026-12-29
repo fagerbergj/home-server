@@ -52,5 +52,6 @@ Should return `200`. From a non-tailnet device on the public internet the reques
 
 1. Edit `llm-swap.yaml` — add a new key under `models:` with its `cmd: > /app/llama-server ...` line. Mirror an existing entry for the flag pattern (`--jinja`, `--no-mmap`, `--split-mode tensor`, etc.).
 2. (Optional) Add to the `main` or `embed` group depending on swap semantics.
-3. Pre-pull the GGUF: `./download-models.sh` (edit the script to add the new model first).
-4. `docker compose restart llm-swap`.
+3. Add the new model to `download-models.sh`.
+4. Pre-pull the GGUF with `./download-models.sh`.
+5. Restart the router with `docker compose restart llm-swap`.

@@ -2,7 +2,7 @@
 
 Next.js games launcher service running at [games.jasonfagerberg.duckdns.org](https://games.jasonfagerberg.duckdns.org).
 
-Currently hosts **Kings Corner** - a browser-based card game.
+Hosts browser-based card and board games (including Kings Corner, Blackjack, Battleship, and Quackstorm).
 
 ## Deploy
 
@@ -12,7 +12,7 @@ Currently hosts **Kings Corner** - a browser-based card game.
    docker compose up -d
    ```
 
-The service will start on port 80 and be available at your DDNS address.
+The service starts on port 80 and serves at your DDNS address.
 
 ## Update
 

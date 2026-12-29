@@ -47,20 +47,13 @@ Blocked on: jaison's `lan10g`/`lan2g5` are admin-down (needs sudo) and
 2. Jumper cable: router PC ↔ jaison. On jaison: `sudo ip link set lan2g5 up`
    (or `lan10g`) — the linked one is confirmed via
    `cat /sys/class/net/<if>/carrier`.
-3. `sudo ip addr add 192.168.1.100/24 dev <if>` → reach the OpenWrt default
-   `192.168.1.1` → copy `networking/openwrt/` to the router (scp or USB) →
-   `sh scripts/openwrt-clone.sh`. It fail-closes if
-   `network.device[0]` isn't `br-lan` — inspect `/etc/config/network` by
-   hand if so.
-4. Identify the router's physical WAN vs LAN port: unplug/replug the jumper
-   and watch which router interface flaps (`ip -o link`). Set `WAN_IF` /
-   `LAN_IF` in `.env` to match reality, re-run clone (idempotent).
-5. Flip jaison's static to `192.168.50.50/24` and verify: lease from
-   `.2–.254`, `ssh root@192.168.50.1`,
-   `uci get dhcp.lan.dhcp_option` = `3,192.168.50.186`,
-   `iptables -t nat -S PREROUTING | grep DNAT` shows 80/443/25565.
-6. Remove the static, unplug the jumper. jaison's port goes back to its
-   permanent switch run at cutover.
+3. Assign a bench address on jaison: `sudo ip addr add 192.168.1.100/24 dev <if>` so you can reach OpenWrt's default `192.168.1.1`.
+4. Copy `networking/openwrt/` to the router (via `scp` or USB).
+5. Run `sh scripts/openwrt-clone.sh` on the router (it fail-closes if `network.device[0]` isn't `br-lan` — inspect `/etc/config/network` by hand if so).
+6. Identify the router's physical WAN vs LAN port: unplug/replug the jumper and watch which router interface flaps (`ip -o link`).
+7. Set `WAN_IF` / `LAN_IF` in `.env` to match reality and re-run `sh scripts/openwrt-clone.sh` (idempotent).
+8. Flip jaison's static to `192.168.50.50/24` and verify: lease from `.2–.254`, `ssh root@192.168.50.1`, `uci get dhcp.lan.dhcp_option` = `3,192.168.50.186`, `iptables -t nat -S PREROUTING | grep DNAT` shows 80/443/25565.
+9. Remove the static and unplug the jumper. jaison's port goes back to its permanent switch run at cutover.
 
 ## Remaining before cutover
 
