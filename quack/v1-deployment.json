@@ -398,18 +398,35 @@
             "dedupeKey": "{{id}}:{{version}}",
             "input": "{\"id\":\"{{id}}\",\"name\":\"{{name}}\",\"version\":\"{{version}}\"}"
           },
-          "homelab/daily-update-check": {
+          "homelab/updates-on-komodo": {
             "agent": "quack",
-            "cron": "0 3 * * *",
-            "tz": "America/Chicago",
+            "on": {
+              "event": "homelab.updates.detected"
+            },
+            "whenBusy": "queue",
             "sessionKey": "homelab:updates",
-            "title": "Nightly Homelab Updates",
-            "input": "Load the homelab-updates skill. Komodo already ran Global Auto Update at 2am for low-risk stacks; review what Komodo updated overnight, research release notes for any remaining major/held-back updates (plus notable changes from overnight auto-updates), and seal a homelab.update_digest artifact if anything changed or needs attention."
+            "title": "Homelab Updates",
+            "input": "Load the homelab-updates skill. Komodo reported container update activity: {{summary}}.\nAuto-updated stacks: {{autoUpdatedStacks}} ({{autoUpdatedCount}}). Pending held-back updates: {{pendingStacks}} ({{pendingUpdateCount}}).\nVerify recent deploys and container health, research release notes for any new or version-changed held-back updates (plus notable changes in auto-updated stacks), and seal a delta-only homelab.update_digest artifact if anything changed or needs attention."
           },
-          "homelab/daily-db-backup": {
-            "action": "homelab.backup_db",
-            "cron": "30 3 * * *",
-            "tz": "America/Chicago"
+          "homelab/stack-unhealthy": {
+            "agent": "quack",
+            "on": {
+              "event": "homelab.stack.unhealthy"
+            },
+            "whenBusy": "queue",
+            "sessionKey": "homelab:alerts:{{stack}}",
+            "title": "Homelab Alert: {{stack}}",
+            "input": "Komodo reported stack {{stack}} on {{server}} transitioned to {{to}} (from {{from}}, level {{level}}; services: {{services}}). Inspect stack details, container status, and recent container logs via homelab tools, diagnose the root cause concisely, and recommend the minimal next action (do not mutate stacks without approval)."
+          },
+          "homelab/server-unreachable": {
+            "agent": "quack",
+            "on": {
+              "event": "homelab.server.unreachable"
+            },
+            "whenBusy": "queue",
+            "sessionKey": "homelab:alerts:server:{{server}}",
+            "title": "Homelab Alert: {{server}} unreachable",
+            "input": "Komodo reported server {{server}} is unreachable (level {{level}}, error: {{error}}). Check homelab overview and recent updates to summarize what failed and what needs attention."
           },
           "news-digest": {
             "agent": "quack",
