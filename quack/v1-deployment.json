@@ -57,7 +57,7 @@
           "maxTokens": 32768,
           "reasoning": true,
           "images": true,
-          "capacity": 2,
+          "capacity": 1,
           "price": {
             "input": 0.1,
             "output": 0.4,
