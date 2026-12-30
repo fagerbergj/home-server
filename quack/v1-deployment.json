@@ -439,6 +439,13 @@
         }
       }
     },
+    "browser": {
+      "settings": {
+        "driver": "crawl4ai",
+        "url": "http://crawl4ai:11235",
+        "allowInternalUrls": false
+      }
+    },
     "capacity": {},
     "contracts": {},
     "doctor": {},
