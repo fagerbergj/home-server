@@ -1,0 +1,42 @@
+# Radiance 2.14.0 + radiance-ktq r0.7.18 TP=4 all-VRAM config for Tencent Hy4.1-Flash KTQ-v1 m480.
+# 220B total (64B lossless ktq_eblock Engram streamed from NVMe, 0 VRAM) / 12B active, SigLIP2 vision,
+# 5-layer DFly2.1 drafter (depth 7 coupled traversal), 262k context via i8 MLA KV cache.
+server:
+  host: 0.0.0.0
+  port: 9987
+  log: info
+  read-timeout: 300
+  write-timeout: 1800
+memory:
+  gpu-headroom-mib: 512
+cards: [0, 1, 2, 3]
+models:
+  hy4.1-flash:
+    model: /models/hy41-flash-ktq-v1-m480.rad
+    tp: 4
+    p2p: on
+    tp-wire: exact
+    placement: all_vram
+    host-pool-mib: 0
+    embedding-placement: ram
+    vision-tower-placement: ram
+    kv-cache-dtype: i8
+    num-speculative-tokens: 7
+    draft-window: fixed
+    draft-coupling: on
+    draft-verify: traversal
+    max-model-len: 262144
+    max-num-seqs: 2
+    max-num-batched-tokens: 4096
+    checkpoint-policy: tip-only
+    prefix-resume: nearest
+    reasoning-effort: high
+    reasoning-effort-map: "none=no_think,minimal=no_think,low=high,medium=high,high=high,xhigh=high,max=high"
+    temp: 0.9
+    top-p: 1.0
+    top-k: 0
+    plugin-options:
+      hyv4flash:
+        engram-placement: disk
+      ktqi:
+        engram-placement: disk

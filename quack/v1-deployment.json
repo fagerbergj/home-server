@@ -52,6 +52,18 @@
             "cacheRead": 0.01
           }
         },
+        "hy4.1-flash": {
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "images": true,
+          "capacity": 2,
+          "price": {
+            "input": 0.1,
+            "output": 0.4,
+            "cacheRead": 0.01
+          }
+        },
         "clef": {
           "api": "systemone",
           "contextWindow": 16384,
