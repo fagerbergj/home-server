@@ -69,6 +69,7 @@
     }
   },
   "defaultModel": "local/muse-glimmer-1.5",
+  "fallbackModel": "local/qwen4-35b",
   "extensions": {
     "github": {
       "settings": {
