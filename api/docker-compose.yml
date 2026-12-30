@@ -206,8 +206,9 @@ services:
       # Safe here: no Traefik route, tailnet/internal networks only, Bearer-token gated.
       # Needed to screenshot internal services (quack-v1) and dev servers on jaison.
       CRAWL4AI_ALLOW_INTERNAL_URLS: "true"
-      # Needed for @quack/browser interactive actions (compiled click/fill/scroll/wait scripts).
+      # Needed for @quack/browser interactive actions (compiled click/fill/scroll/wait scripts & hooks).
       CRAWL4AI_EXECUTE_JS_ENABLED: "true"
+      CRAWL4AI_HOOKS_ENABLED: "true"
     # Browser pool needs shared memory; the default 64MB /dev/shm crashes Chromium.
     shm_size: 1gb
     healthcheck:
