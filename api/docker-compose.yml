@@ -187,18 +187,25 @@ services:
       - api_gateway
 
   # ── crawl4ai (render + extract) ───────────────────────────────────────────────
-  # Keyless render/scrape backend, replaces browserless. Quack's `web_fetch` tool
-  # POSTs a URL to http://crawl4ai:11235/md and gets back clean Markdown (links
-  # preserved) — it fetches + JS-renders (Playwright) + Readability-filters in one
-  # call, and clears more anti-bot walls than a bare browserless render. Pairs with
-  # SearXNG: search returns URLs, crawl4ai reads the ones worth reading.
+  # Headless Playwright render/screenshot backend on internal networks only (no
+  # Traefik route). Used by Quack Eval's remote visual renderer (POST /crawl
+  # with raw: HTML) and available to other internal callers.
   #
-  # Keyless: JWT auth is off by default (security.jwt_enabled: false). No Traefik
-  # route — internal networks only. NB: it renders arbitrary URLs server-side, so
-  # the caller must guard against SSRF (see setup.md).
+  # Crawl4AI >=0.9.7 binds loopback-only with an ephemeral token unless
+  # CRAWL4AI_API_TOKEN is set; setting it switches Gunicorn to [::]:11235 with
+  # Bearer auth over api_gateway.
   crawl4ai:
     image: unclecode/crawl4ai:latest
     container_name: crawl4ai
+    ports:
+      # Tailnet-only so headless dev sessions on jaison can capture UI screenshots
+      # directly (gated by CRAWL4AI_API_TOKEN; never exposed via Traefik).
+      - "100.64.0.6:11235:11235"
+    environment:
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN}
+      # Safe here: no Traefik route, tailnet/internal networks only, Bearer-token gated.
+      # Needed to screenshot internal services (quack-v1) and dev servers on jaison.
+      CRAWL4AI_ALLOW_INTERNAL_URLS: "true"
     # Browser pool needs shared memory; the default 64MB /dev/shm crashes Chromium.
     shm_size: 1gb
     healthcheck:

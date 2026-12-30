@@ -449,6 +449,8 @@
     "eval": {
       "settings": {
         "maxConcurrency": 4,
+        "visualRendererUrl": "http://crawl4ai:11235",
+        "visualRendererTokenEnv": "CRAWL4AI_API_TOKEN",
         "constitution": {
           "guidance": "Short, accurate, to-the-point output. Lead with the answer. No flowery language, filler, hype, jargon, or hedging.",
           "preferences": [

@@ -168,10 +168,12 @@ services:
       # llm-swap doesn't auth, but a provider needs a key set to be used.
       QUACK_LOCAL_API_KEY: none
       QUACK_CLEF_API_KEY: none
-      # Eval (packages/eval) keeps datasets and experiments in the Langfuse v0 uses.
+      # Eval (packages/eval) keeps datasets and experiments in the Langfuse v0 uses
+      # and renders visual UI screenshots via crawl4ai on api_gateway.
       LANGFUSE_BASE_URL: http://192.168.50.186:3008
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY}
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-}
       <<: *session-containers
       # Sessions reach the distributor's session listener (PORT+1) and the egress proxy by IP: under runsc they have no DNS.
       QUACK_SESSION_DRIVER: docker
