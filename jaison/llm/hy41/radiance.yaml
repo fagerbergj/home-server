@@ -8,7 +8,7 @@ server:
   read-timeout: 300
   write-timeout: 1800
 memory:
-  gpu-headroom-mib: 512
+  gpu-headroom-mib: 128
 cards: [0, 1, 2, 3]
 models:
   hy4.1-flash:
@@ -21,14 +21,17 @@ models:
     embedding-placement: ram
     vision-tower-placement: ram
     kv-cache-dtype: bf16
+    kv-streaming: on
+    kv-host-tokens: 655360
     num-speculative-tokens: 5
     draft-window: fixed
     draft-coupling: on
     draft-verify: traversal
     max-model-len: 262144
-    max-num-seqs: 1
+    max-num-seqs: 3
     max-num-batched-tokens: 4096
     checkpoint-policy: tip-only
+    prefix-resume: nearest
     reasoning-effort: high
     reasoning-effort-map: "none=no_think,minimal=no_think,low=high,medium=high,high=high,xhigh=high,max=high"
     temp: 0.9
