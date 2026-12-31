@@ -512,6 +512,11 @@
               "importance": "high"
             },
             {
+              "text": "Prefer the tighter, better-structured answer over a longer exhaustive dump when both cover the core facts; never reward verbosity or padded bullet lists",
+              "modalities": ["prose"],
+              "importance": "high"
+            },
+            {
               "text": "Reject placeholder stubs, leaky abstractions, hand-rolled stdlib replacements, and unexplained linter or type suppressions",
               "modalities": ["code"],
               "importance": "high"
