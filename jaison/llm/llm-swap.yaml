@@ -39,11 +39,6 @@ groups:
     swap: true
     exclusive: true
     members: ["nemochonk-nano"]
-  # On-demand Tencent Hy4.1-Flash KTQ-v1 m480 + DFly2.1 + Vision (radiance:2.14.0 + r0.7.18 TP=4 all-VRAM, 262k i8 KV).
-  "hy41":
-    swap: true
-    exclusive: true
-    members: ["hy4.1-flash"]
 
 models:
   # Qwen3-Embedding-4B Q8 on the CPU (the cards belong to the big models); the media router reaches it through its peers list.
@@ -185,32 +180,3 @@ models:
       - "NAME=nemochonk"
     cmd: ${llm_dir}/run-nemochonk.sh
     cmdStop: docker stop -t 60 nemochonk
-
-  # Tencent Hy4.1-Flash (220B total / 64B Engram on NVMe / 12B active) KTQ-v1 m480 + DFly2.1 (spec=7) + SigLIP2 Vision
-  # via stilldeadcode/radiance:2.14.0 + radiance-ktq r0.7.18 (TP=4 all-VRAM, 262k i8 KV, max-num-seqs=2).
-  "hy4.1-flash":
-    concurrencyLimit: 1000
-    proxy: "http://127.0.0.1:9987"
-    checkEndpoint: /health
-    ttl: 3600
-    capabilities:
-      context: 262144
-      in: [text, image]
-      out: [text]
-      tools: true
-    metadata:
-      reasoning: true
-      maxTokens: 32768
-      thinkingLevelMap:
-        off: "none"
-        minimal: "minimal"
-        low: "high"
-        medium: "high"
-        high: "high"
-        xhigh: "high"
-        max: "high"
-    env:
-      - "PORT=9987"
-      - "NAME=hy41"
-    cmd: ${llm_dir}/run-hy41.sh
-    cmdStop: docker stop -t 60 hy41
