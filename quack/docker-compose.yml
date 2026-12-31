@@ -141,7 +141,6 @@ services:
       - "100.64.0.6:18081:8080" # v1 UI and API on the tailnet interface only; the tailnet is the auth boundary here
     environment:
       QUACK_DATA_DIR: /data
-      QUACK_CONFIG: /config/deployment.json
       QUACK_AGENT: /app/agents/quack/agent.json
       # Agents a session can name with ?agent=; profiles (quack.reviewer, quack.implementer) resolve via aliases.
       QUACK_AGENTS_DIR: /app/agents
@@ -152,7 +151,7 @@ services:
       QUACK_ADMIN_TOKEN: ${QUACK_V1_SERVICE_TOKEN}
       # The public listener believes Authentik's identity header only with this secret beside it (#2220); Traefik adds it after forward-auth.
       QUACK_PROXY_SECRET: ${QUACK_PROXY_SECRET:?set QUACK_PROXY_SECRET in quack/.env}
-      # Extensions run in-process (#2177): their secrets live here, their settings in the deployment file.
+      # Extensions run in-process (#2177): their secrets live here, their dynamic settings in /data/config.sqlite.
       QUACK_GH_APP_ID: ${QUACK_GITHUB_APP_CLIENT_ID}
       QUACK_GH_PRIVATE_KEY_FILE: /run/secrets/quack-app.pem
       QUACK_GH_WEBHOOK_SECRET: ${QUACK_GITHUB_APP_WEBHOOK_SECRET}
@@ -182,7 +181,6 @@ services:
       # No docker.sock here: the gate admits only session-container calls (#2308).
       QUACK_DOCKER_HOST: tcp://quack-docker-gate:2375
     volumes:
-      - ./v1-deployment.json:/config/deployment.json:ro
       - quack-v1-data:/data
       - ${QUACK_GITHUB_APP_PRIVATE_KEY_PATH}:/run/secrets/quack-app.pem:ro
     depends_on:
