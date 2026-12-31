@@ -507,6 +507,7 @@
               "branchPrefix": "quack/test-audit",
               "titlePrefix": "Repo Maintenance",
               "excludeRepos": "fagerbergj/home-server",
+              "maxActiveDays": 180,
               "agent": "quack"
             }
           },
@@ -519,6 +520,7 @@
               "sessionPrefix": "maint",
               "branchPrefix": "quack/doc-audit",
               "titlePrefix": "Repo Maintenance",
+              "maxActiveDays": 180,
               "agent": "quack"
             }
           },
@@ -532,6 +534,7 @@
               "branchPrefix": "quack/code-hygiene",
               "titlePrefix": "Repo Maintenance",
               "excludeRepos": "fagerbergj/home-server",
+              "maxActiveDays": 180,
               "agent": "quack"
             }
           },
