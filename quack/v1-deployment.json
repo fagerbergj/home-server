@@ -503,9 +503,9 @@
             "tz": "America/Chicago",
             "params": {
               "skill": "test-audit",
-              "sessionPrefix": "maint",
+              "sessionPrefix": "test-audit",
               "branchPrefix": "quack/test-audit",
-              "titlePrefix": "Repo Maintenance",
+              "titlePrefix": "Test Audit",
               "excludeRepos": "fagerbergj/home-server",
               "maxActiveDays": 180,
               "agent": "quack"
@@ -517,9 +517,9 @@
             "tz": "America/Chicago",
             "params": {
               "skill": "doc-audit",
-              "sessionPrefix": "maint",
+              "sessionPrefix": "doc-audit",
               "branchPrefix": "quack/doc-audit",
-              "titlePrefix": "Repo Maintenance",
+              "titlePrefix": "Doc Audit",
               "maxActiveDays": 180,
               "agent": "quack"
             }
@@ -530,9 +530,9 @@
             "tz": "America/Chicago",
             "params": {
               "skill": "code-hygiene",
-              "sessionPrefix": "maint",
+              "sessionPrefix": "code-hygiene",
               "branchPrefix": "quack/code-hygiene",
-              "titlePrefix": "Repo Maintenance",
+              "titlePrefix": "Code Hygiene",
               "excludeRepos": "fagerbergj/home-server",
               "maxActiveDays": 180,
               "agent": "quack"
