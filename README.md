@@ -8,6 +8,7 @@ Personal home server running Ubuntu Server 26.04 LTS. This repo tracks configura
 |---------|---------|
 | AdGuard Home | Network-wide DNS ad blocker |
 | Audiobookshelf | Self-hosted audiobook server |
+| Computer Use | Stateful Playwright/Chromium runner for Quack game playtesting |
 | CouchDB | reMarkable notes backup (local vault) |
 | Diun | Watches excluded images and emails when updates are available |
 | Games | Next.js games launcher (Kings Corner and future browser games) |
@@ -51,6 +52,7 @@ home-server/
 ├── notes/            # rmfakecloud (reMarkable cloud emulator)
 ├── langfuse/         # Langfuse (LLM observability + evals)
 ├── glitchtip/        # GlitchTip (Sentry-compatible error tracking)
+├── computer-use/     # Stateful Playwright runner for Quack game playtesting
 ├── headscale/        # Headscale (self-hosted tailnet control server)
 ├── quack/            # GitHub PR-review bot (built from ~/workspace/agent-researcher)
 └── README.md

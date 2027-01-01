@@ -1,0 +1,28 @@
+# Stateful Playwright Computer Use runner for Quack game playtesting and visual automation.
+# Tailnet-only (100.64.0.6:3010), bearer-token authenticated, joins games_default and
+# quack_default so quack-v1 reaches http://computer-use:3010 and Chromium reaches
+# http://games:3000 directly over Docker DNS.
+services:
+  computer-use:
+    build: .
+    container_name: computer-use
+    init: true
+    shm_size: "1gb"
+    restart: unless-stopped
+    ports:
+      - "100.64.0.6:3010:3010"
+    environment:
+      PORT: "3010"
+      COMPUTER_USE_API_TOKEN: ${COMPUTER_USE_API_TOKEN:?set COMPUTER_USE_API_TOKEN in computer-use/.env}
+      MAX_SESSIONS: "4"
+      IDLE_TIMEOUT_MS: "900000"
+    networks:
+      - default
+      - games_default
+      - quack_default
+
+networks:
+  games_default:
+    external: true
+  quack_default:
+    external: true

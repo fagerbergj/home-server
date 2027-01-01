@@ -180,6 +180,9 @@ services:
       SENTRY_URL: ${SENTRY_URL:-http://glitchtip:8000}
       SENTRY_API_TOKEN: ${SENTRY_API_TOKEN:-}
       SENTRY_WEBHOOK_SECRET: ${SENTRY_WEBHOOK_SECRET:-}
+      # Stateful Playwright Computer Use runner (on quack_default) for game playtesting.
+      COMPUTER_USE_URL: ${COMPUTER_USE_URL:-http://computer-use:3010}
+      COMPUTER_USE_API_TOKEN: ${COMPUTER_USE_API_TOKEN:-}
       <<: *session-containers
       # Sessions reach the distributor's session listener (PORT+1) and the egress proxy by IP: under runsc they have no DNS.
       QUACK_SESSION_DRIVER: docker
