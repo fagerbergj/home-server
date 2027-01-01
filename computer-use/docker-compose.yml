@@ -76,7 +76,7 @@ services:
       - /dev/kvm:/dev/kvm
     entrypoint: ["/bin/bash", "/app/start-emulator.sh"]
     environment:
-      API_LEVEL: "24"
+      API_LEVEL: "29"
       EMULATOR_DEVICE: "pixel_6"
       EMULATOR_CORES: "2"
       EMULATOR_RAM_MB: "2048"
