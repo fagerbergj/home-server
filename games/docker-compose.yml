@@ -4,8 +4,15 @@ services:
     # Pin to an immutable X.Y.Z here when a deploy should be deliberate.
     image: ghcr.io/fagerbergj/games:latest
     container_name: games
+    environment:
+      SENTRY_WEB_DSN: ${GAMES_WEB_DSN:-}
+      SENTRY_SERVER_DSN: ${GAMES_WEB_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
     ports:
       - "3006:3000"
+    networks:
+      - default
+      - glitchtip_default
     restart: unless-stopped
 
   # Multiplayer blackjack authority (games PR #35). nginx-proxy-manager's games host
@@ -13,6 +20,16 @@ services:
   game-server:
     image: ghcr.io/fagerbergj/game-server:latest
     container_name: game-server
+    environment:
+      SENTRY_DSN: ${GAME_SERVER_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
     ports:
       - "3007:3001"
+    networks:
+      - default
+      - glitchtip_default
     restart: unless-stopped
+
+networks:
+  glitchtip_default:
+    external: true
