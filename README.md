@@ -11,6 +11,7 @@ Personal home server running Ubuntu Server 26.04 LTS. This repo tracks configura
 | CouchDB | reMarkable notes backup (local vault) |
 | Diun | Watches excluded images and emails when updates are available |
 | Games | Next.js games launcher (Kings Corner and future browser games) |
+| GlitchTip | Self-hosted Sentry-compatible error tracking |
 | Grafana + Prometheus | System and container metrics dashboard |
 | Headscale | Self-hosted tailnet control server — remote access to LAN-only admin UIs, MagicDNS, AdGuard everywhere |
 | Immich | Personal photo backup and browsing with ML-powered search |
@@ -49,6 +50,7 @@ home-server/
 ├── adblock/          # AdGuard Home DNS ad blocker
 ├── notes/            # rmfakecloud (reMarkable cloud emulator)
 ├── langfuse/         # Langfuse (LLM observability + evals)
+├── glitchtip/        # GlitchTip (Sentry-compatible error tracking)
 ├── headscale/        # Headscale (self-hosted tailnet control server)
 ├── quack/            # GitHub PR-review bot (built from ~/workspace/agent-researcher)
 └── README.md

@@ -1,0 +1,77 @@
+# Self-hosted GlitchTip 7 — lightweight Sentry-compatible error tracking.
+# Single-process GlitchTip 7 (Granian ASGI + task queue + auto-init) backed by
+# Postgres 17 + Valkey on root NVMe. Tailnet-only (100.64.0.6:3009), matching
+# Langfuse and Grafana; quack-v1 joins glitchtip_default for internal DSN ingest
+# and alert webhooks.
+services:
+  glitchtip:
+    image: glitchtip/glitchtip:7
+    container_name: glitchtip
+    restart: unless-stopped
+    depends_on:
+      glitchtip-postgres:
+        condition: service_healthy
+      glitchtip-valkey:
+        condition: service_healthy
+    ports:
+      - "100.64.0.6:3009:8000"
+    environment:
+      DATABASE_URL: postgres://glitchtip:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in glitchtip/.env}@glitchtip-postgres:5432/glitchtip
+      VALKEY_URL: redis://glitchtip-valkey:6379/0
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in glitchtip/.env}
+      GLITCHTIP_DOMAIN: ${GLITCHTIP_DOMAIN:-http://jason-server:3009}
+      ALLOWED_HOSTS: 100.64.0.6,jason-server,jason-server.hs.internal,glitchtip,localhost,127.0.0.1
+      CSRF_TRUSTED_ORIGINS: http://100.64.0.6:3009,http://jason-server:3009,http://jason-server.hs.internal:3009
+      EMAIL_URL: consolemail://
+      ENABLE_USER_REGISTRATION: "false"
+      ENABLE_ORGANIZATION_CREATION: "true"
+      # Allow alert webhooks to reach internal Docker/tailnet services (e.g. quack-v1).
+      GLITCHTIP_ALLOW_PRIVATE_IPS: "true"
+      GLITCHTIP_RETENTION_DAYS: "90"
+      GLITCHTIP_EVENT_HOT_DAYS: "30"
+      GLITCHTIP_INSTANCE_NAME: "Home Server GlitchTip"
+      TZ: America/Chicago
+    volumes:
+      - glitchtip-uploads:/code/uploads
+    healthcheck:
+      test: ["CMD", "python", "/code/healthcheck.py"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  glitchtip-postgres:
+    image: postgres:17-alpine
+    container_name: glitchtip-postgres
+    restart: unless-stopped
+    # GlitchTip partitions event tables; Postgres' default 64 locks/tx is too low.
+    command:
+      - postgres
+      - -c
+      - max_locks_per_transaction=512
+    environment:
+      POSTGRES_DB: glitchtip
+      POSTGRES_USER: glitchtip
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in glitchtip/.env}
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U glitchtip -d glitchtip"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  glitchtip-valkey:
+    image: valkey/valkey:8-alpine
+    container_name: glitchtip-valkey
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  glitchtip-uploads:

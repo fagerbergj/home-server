@@ -42,6 +42,7 @@ notes/rmfakecloud-data/
 installer-rm12.sh
 api/data/
 langfuse/data/
+glitchtip/data/
 tautulli/config/
 
 # .* above hides .github/ too; templates and workflows must be tracked.
