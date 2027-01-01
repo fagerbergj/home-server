@@ -12,8 +12,8 @@ const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.PORT || 3011);
 const API_TOKEN = (process.env.COMPUTER_USE_API_TOKEN || '').trim();
 const ADB_TARGET = (process.env.ADB_TARGET || 'android-emulator:5555').trim();
+const ADB_TARGETS_RAW = (process.env.ADB_TARGETS || '').trim();
 const APK_DIR = resolve(process.env.APK_DIR || '/apks');
-const MAX_SESSIONS = Math.max(1, Math.min(2, Number(process.env.MAX_SESSIONS || 1)));
 const IDLE_TIMEOUT_MS = Math.max(60_000, Number(process.env.IDLE_TIMEOUT_MS || 15 * 60_000));
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_APK_BYTES = 200 * 1024 * 1024;
@@ -26,6 +26,34 @@ const PACKAGE_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
 const ACTIVITY_RE = /^[a-zA-Z0-9_.$]+$/;
 const RAW_KEYCODE_RE = /^KEYCODE_[A-Z0-9_]+$/;
 const SAFE_ID_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
+const SAFE_DEVICE_NAME_RE = /^[a-zA-Z0-9._-]{1,32}$/;
+
+/** Parses `ADB_TARGETS` (`target=host:5556,min=host2:5556`) or falls back to single `ADB_TARGET`. */
+export function parseAdbTargets(rawTargets, fallbackTarget = 'android-emulator:5555') {
+  const out = [];
+  const seen = new Set();
+  const source = String(rawTargets || '').trim();
+  if (source) {
+    for (const part of source.split(/[\n,]+/)) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const eq = trimmed.indexOf('=');
+      const name = (eq > 0 ? trimmed.slice(0, eq) : `device-${out.length + 1}`).trim().toLowerCase();
+      const target = (eq > 0 ? trimmed.slice(eq + 1) : trimmed).trim();
+      if (!SAFE_DEVICE_NAME_RE.test(name) || !target || seen.has(name)) continue;
+      seen.add(name);
+      out.push({ name, target });
+    }
+  }
+  if (out.length === 0) {
+    out.push({ name: 'default', target: String(fallbackTarget || 'android-emulator:5555').trim() });
+  }
+  return out;
+}
+
+const DEVICES = parseAdbTargets(ADB_TARGETS_RAW, ADB_TARGET);
+const DEVICE_MAP = new Map(DEVICES.map((d) => [d.name, d]));
+const MAX_SESSIONS = Math.max(1, Math.min(DEVICES.length, Number(process.env.MAX_SESSIONS || DEVICES.length)));
 
 const KEY_MAP = {
   enter: 'KEYCODE_ENTER',
@@ -293,52 +321,68 @@ async function adbRaw(args, opts = {}) {
   return stdout;
 }
 
-async function adb(args, opts = {}) {
-  return adbRaw(['-s', ADB_TARGET, ...args], opts);
+async function adb(target, args, opts = {}) {
+  return adbRaw(['-s', target, ...args], opts);
 }
 
-let animationsDisabled = false;
+const animationsDisabledFor = new Set();
 
-async function ensureConnected() {
-  const out = await adbRaw(['connect', ADB_TARGET], { timeout: 10_000 });
+function resolveDevice(rawName) {
+  const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim().toLowerCase() : DEVICES[0].name;
+  const dev = DEVICE_MAP.get(name);
+  if (!dev) {
+    const names = DEVICES.map((d) => d.name).join(', ');
+    throw Object.assign(new Error(`unknown Android device "${name}" (available: ${names})`), { status: 400 });
+  }
+  return dev;
+}
+
+async function ensureConnected(target) {
+  const out = await adbRaw(['connect', target], { timeout: 10_000 });
   if (out.includes('cannot connect') || out.includes('unable to connect')) {
-    throw Object.assign(new Error(`ADB failed to connect to ${ADB_TARGET}: ${out.trim()}`), { status: 502 });
+    throw Object.assign(new Error(`ADB failed to connect to ${target}: ${out.trim()}`), { status: 502 });
   }
-  const state = (await adb(['get-state'], { timeout: 5_000 })).trim();
+  const state = (await adb(target, ['get-state'], { timeout: 5_000 })).trim();
   if (state !== 'device') {
-    throw Object.assign(new Error(`ADB device ${ADB_TARGET} is in state "${state}"`), { status: 503 });
+    throw Object.assign(new Error(`ADB device ${target} is in state "${state}"`), { status: 503 });
   }
-  const boot = (await adb(['shell', 'getprop', 'sys.boot_completed'], { timeout: 5_000 })).trim();
+  const boot = (await adb(target, ['shell', 'getprop', 'sys.boot_completed'], { timeout: 5_000 })).trim();
   if (boot !== '1') {
-    throw Object.assign(new Error(`Android emulator at ${ADB_TARGET} is still booting`), { status: 503 });
+    throw Object.assign(new Error(`Android emulator at ${target} is still booting`), { status: 503 });
   }
-  if (!animationsDisabled) {
+  if (!animationsDisabledFor.has(target)) {
     await Promise.all([
-      adb(['shell', 'settings', 'put', 'global', 'window_animation_scale', '0']).catch(() => {}),
-      adb(['shell', 'settings', 'put', 'global', 'transition_animation_scale', '0']).catch(() => {}),
-      adb(['shell', 'settings', 'put', 'global', 'animator_duration_scale', '0']).catch(() => {}),
-      adb(['shell', 'wm', 'dismiss-keyguard']).catch(() => {}),
+      adb(target, ['shell', 'settings', 'put', 'global', 'window_animation_scale', '0']).catch(() => {}),
+      adb(target, ['shell', 'settings', 'put', 'global', 'transition_animation_scale', '0']).catch(() => {}),
+      adb(target, ['shell', 'settings', 'put', 'global', 'animator_duration_scale', '0']).catch(() => {}),
+      adb(target, ['shell', 'wm', 'dismiss-keyguard']).catch(() => {}),
     ]);
-    animationsDisabled = true;
+    animationsDisabledFor.add(target);
   }
 }
 
-async function getDisplaySize() {
-  const out = await adb(['shell', 'wm', 'size'], { timeout: 5_000 });
+async function getDisplaySize(target) {
+  const out = await adb(target, ['shell', 'wm', 'size'], { timeout: 5_000 });
   const override = /Override size:\s*(\d+)x(\d+)/.exec(out);
   const physical = /Physical size:\s*(\d+)x(\d+)/.exec(out);
   const m = override ?? physical;
-  return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 1080, height: 2280 };
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 1080, height: 2400 };
 }
 
-async function getForegroundInfo() {
-  const out = await adb(['shell', 'dumpsys', 'window', 'displays']).catch(() => '');
+async function getApiLevel(target) {
+  const raw = (await adb(target, ['shell', 'getprop', 'ro.build.version.sdk'], { timeout: 5_000 }).catch(() => '')).trim();
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+async function getForegroundInfo(target) {
+  const out = await adb(target, ['shell', 'dumpsys', 'window', 'displays']).catch(() => '');
   const m = /mCurrentFocus=Window\{[^\s]+\s+\w+\s+([^/\s}]+)\/([^\s}]+)\}/.exec(out);
   if (m) return { package: m[1], activity: m[2] };
   return { package: '', activity: '' };
 }
 
-async function installApkFromUrl(apkUrl) {
+async function installApkFromUrl(target, apkUrl) {
   if (!/^https?:\/\//i.test(apkUrl)) {
     throw Object.assign(new Error('apkUrl must use http:// or https://'), { status: 400 });
   }
@@ -352,20 +396,20 @@ async function installApkFromUrl(apkUrl) {
   const file = join(dir, 'app.apk');
   try {
     await writeFile(file, buf);
-    await adb(['install', '-r', '-g', file], { timeout: ADB_INSTALL_TIMEOUT_MS });
+    await adb(target, ['install', '-r', '-g', file], { timeout: ADB_INSTALL_TIMEOUT_MS });
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-async function installApk(opts) {
+async function installApk(target, opts) {
   if (opts.apkUrl) {
-    await installApkFromUrl(String(opts.apkUrl).trim());
+    await installApkFromUrl(target, String(opts.apkUrl).trim());
     return true;
   }
   if (opts.apkPath) {
     const safePath = await resolveSafeApkPath(opts.apkPath);
-    await adb(['install', '-r', '-g', safePath], { timeout: ADB_INSTALL_TIMEOUT_MS });
+    await adb(target, ['install', '-r', '-g', safePath], { timeout: ADB_INSTALL_TIMEOUT_MS });
     return true;
   }
   return false;
@@ -389,6 +433,8 @@ function summarizeSession(s) {
   return {
     id: s.id,
     driver: 'android',
+    device: s.deviceName,
+    ...(s.apiLevel !== undefined && { apiLevel: s.apiLevel }),
     url: s.url,
     title: s.lastTitle || s.package || 'Android',
     width: s.viewport.width,
@@ -412,7 +458,7 @@ async function captureFrame(s, opts = {}) {
   const format = opts.format === 'png' ? 'png' : 'jpeg';
   const quality = Math.max(40, Math.min(95, Number(opts.quality || 82)));
 
-  const pngBuf = await adb(['exec-out', 'screencap', '-p'], { binary: true, timeout: 15_000 });
+  const pngBuf = await adb(s.adbTarget, ['exec-out', 'screencap', '-p'], { binary: true, timeout: 15_000 });
   const sharp = await loadSharp();
   if (!sharp) {
     s.lastFrame = { data: pngBuf, mimeType: 'image/png', capturedAt: Date.now() };
@@ -433,14 +479,14 @@ async function captureFrame(s, opts = {}) {
   return s.lastFrame;
 }
 
-async function getDomHints() {
-  await adb(['shell', 'uiautomator', 'dump', UI_DUMP_REMOTE], { timeout: 15_000 });
-  const xml = await adb(['shell', 'cat', UI_DUMP_REMOTE], { timeout: 10_000 });
+async function getDomHints(target) {
+  await adb(target, ['shell', 'uiautomator', 'dump', UI_DUMP_REMOTE], { timeout: 15_000 });
+  const xml = await adb(target, ['shell', 'cat', UI_DUMP_REMOTE], { timeout: 10_000 });
   return parseUiAutomatorXml(xml);
 }
 
 async function collectLogcatDelta(s) {
-  const raw = await adb(['logcat', '-d', '-v', 'time', '*:E'], { timeout: 10_000 }).catch(() => '');
+  const raw = await adb(s.adbTarget, ['logcat', '-d', '-v', 'time', '*:E'], { timeout: 10_000 }).catch(() => '');
   const parsed = parseLogcatLines(raw, s.package);
   const newConsole = parsed.consoleErrors.slice(s.seenConsoleCount);
   const newPage = parsed.pageErrors.slice(s.seenPageCount);
@@ -451,46 +497,47 @@ async function collectLogcatDelta(s) {
   return { consoleErrors: newConsole, pageErrors: newPage, networkErrors: [] };
 }
 
-async function launchTarget(target) {
+async function launchTarget(adbTarget, target) {
   if (target.kind === 'web') {
-    await adb(['shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', target.url]);
+    await adb(adbTarget, ['shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', target.url]);
     return;
   }
   if (target.activity) {
     const component = target.activity.startsWith('.')
       ? `${target.package}/${target.activity}`
       : target.activity.includes('/') ? target.activity : `${target.package}/${target.activity}`;
-    await adb(['shell', 'am', 'start', '-W', '-n', component]);
+    await adb(adbTarget, ['shell', 'am', 'start', '-W', '-n', component]);
   } else {
-    await adb(['shell', 'monkey', '-p', target.package, '-c', 'android.intent.category.LAUNCHER', '1']);
+    await adb(adbTarget, ['shell', 'monkey', '-p', target.package, '-c', 'android.intent.category.LAUNCHER', '1']);
   }
 }
 
 async function runSingleAction(s, act) {
   const { width, height } = s.viewport;
+  const t = s.adbTarget;
   const type = String(act.type || '');
   switch (type) {
     case 'click': {
       const x = clampCoord(act.x, width);
       const y = clampCoord(act.y, height);
       s.lastPointer = { x, y };
-      await adb(['shell', 'input', 'tap', String(x), String(y)]);
+      await adb(t, ['shell', 'input', 'tap', String(x), String(y)]);
       break;
     }
     case 'double_click': {
       const x = clampCoord(act.x, width);
       const y = clampCoord(act.y, height);
       s.lastPointer = { x, y };
-      await adb(['shell', 'input', 'tap', String(x), String(y)]);
+      await adb(t, ['shell', 'input', 'tap', String(x), String(y)]);
       await sleep(80);
-      await adb(['shell', 'input', 'tap', String(x), String(y)]);
+      await adb(t, ['shell', 'input', 'tap', String(x), String(y)]);
       break;
     }
     case 'right_click': {
       const x = clampCoord(act.x, width);
       const y = clampCoord(act.y, height);
       s.lastPointer = { x, y };
-      await adb(['shell', 'input', 'swipe', String(x), String(y), String(x), String(y), '600']);
+      await adb(t, ['shell', 'input', 'swipe', String(x), String(y), String(x), String(y), '600']);
       break;
     }
     case 'hold': {
@@ -498,7 +545,7 @@ async function runSingleAction(s, act) {
       const y = clampCoord(act.y, height);
       const durationMs = Math.max(50, Math.min(10_000, Math.round(Number(act.durationMs || 600))));
       s.lastPointer = { x, y };
-      await adb(['shell', 'input', 'swipe', String(x), String(y), String(x), String(y), String(durationMs)]);
+      await adb(t, ['shell', 'input', 'swipe', String(x), String(y), String(x), String(y), String(durationMs)]);
       break;
     }
     case 'drag': {
@@ -507,7 +554,7 @@ async function runSingleAction(s, act) {
       const tx = clampCoord(act.toX, width);
       const ty = clampCoord(act.toY, height);
       const durationMs = Math.max(50, Math.min(5_000, Math.round(Number(act.durationMs || 300))));
-      await adb(['shell', 'input', 'swipe', String(fx), String(fy), String(tx), String(ty), String(durationMs)]);
+      await adb(t, ['shell', 'input', 'swipe', String(fx), String(fy), String(tx), String(ty), String(durationMs)]);
       s.lastPointer = { x: tx, y: ty };
       break;
     }
@@ -516,12 +563,11 @@ async function runSingleAction(s, act) {
       const cy = act.y !== undefined ? clampCoord(act.y, height) : Math.round(height / 2);
       const dx = Math.max(-width, Math.min(width, Math.round(Number(act.deltaX || 0))));
       const dy = Math.max(-height, Math.min(height, Math.round(Number(act.deltaY || 0))));
-      // Positive deltaY scrolls down -> drag finger up from below center to above center.
       const fx = clampCoord(cx + Math.round(dx / 2), width);
       const fy = clampCoord(cy + Math.round(dy / 2), height);
       const tx = clampCoord(cx - Math.round(dx / 2), width);
       const ty = clampCoord(cy - Math.round(dy / 2), height);
-      await adb(['shell', 'input', 'swipe', String(fx), String(fy), String(tx), String(ty), '280']);
+      await adb(t, ['shell', 'input', 'swipe', String(fx), String(fy), String(tx), String(ty), '280']);
       s.lastPointer = { x: tx, y: ty };
       break;
     }
@@ -537,19 +583,19 @@ async function runSingleAction(s, act) {
       const raw = String(act.text ?? '');
       const parts = raw.split('\n');
       for (let i = 0; i < parts.length; i++) {
-        if (parts[i]) await adb(['shell', 'input', 'text', escapeAdbText(parts[i])]);
-        if (i < parts.length - 1) await adb(['shell', 'input', 'keyevent', 'KEYCODE_ENTER']);
+        if (parts[i]) await adb(t, ['shell', 'input', 'text', escapeAdbText(parts[i])]);
+        if (i < parts.length - 1) await adb(t, ['shell', 'input', 'keyevent', 'KEYCODE_ENTER']);
       }
       break;
     }
     case 'press': {
       const code = mapKeyToAndroidKeycode(act.key);
-      await adb(['shell', 'input', 'keyevent', code]);
+      await adb(t, ['shell', 'input', 'keyevent', code]);
       break;
     }
     case 'key_hold': {
       const code = mapKeyToAndroidKeycode(act.key);
-      await adb(['shell', 'input', 'keyevent', '--longpress', code]);
+      await adb(t, ['shell', 'input', 'keyevent', '--longpress', code]);
       break;
     }
     case 'wait': {
@@ -559,7 +605,7 @@ async function runSingleAction(s, act) {
     }
     case 'navigate': {
       const target = parseAndroidTarget({ url: act.url });
-      await launchTarget(target);
+      await launchTarget(t, target);
       s.url = target.url;
       if (target.package) s.package = target.package;
       await sleep(600);
@@ -567,8 +613,8 @@ async function runSingleAction(s, act) {
     }
     case 'reload': {
       if (s.package) {
-        await adb(['shell', 'am', 'force-stop', s.package]).catch(() => {});
-        await launchTarget({ kind: 'app', package: s.package, activity: s.activity, url: s.url });
+        await adb(t, ['shell', 'am', 'force-stop', s.package]).catch(() => {});
+        await launchTarget(t, { kind: 'app', package: s.package, activity: s.activity, url: s.url });
         await sleep(800);
       }
       break;
@@ -586,39 +632,51 @@ async function closeSession(id) {
   if (!s) return false;
   sessions.delete(id);
   if (s.package) {
-    await adb(['shell', 'am', 'force-stop', s.package]).catch(() => {});
+    await adb(s.adbTarget, ['shell', 'am', 'force-stop', s.package]).catch(() => {});
   }
   return true;
 }
 
 async function openSession(body) {
-  await ensureConnected();
+  const dev = resolveDevice(body.device);
+  await ensureConnected(dev.target);
   const target = parseAndroidTarget(body);
-  const id = typeof body.id === 'string' && SAFE_ID_RE.test(body.id) ? body.id : `android-${randomUUID().slice(0, 8)}`;
+  const id = typeof body.id === 'string' && SAFE_ID_RE.test(body.id) ? body.id : `android-${dev.name}-${randomUUID().slice(0, 6)}`;
 
   if (sessions.has(id)) await closeSession(id);
+  for (const existing of sessions.values()) {
+    if (existing.deviceName === dev.name) {
+      throw Object.assign(new Error(`Android device "${dev.name}" is already in use by session "${existing.id}"; close it first or use another device`), { status: 409 });
+    }
+  }
   if (sessions.size >= MAX_SESSIONS) {
     throw Object.assign(new Error(`maximum concurrent Android sessions (${MAX_SESSIONS}) reached; close one first`), { status: 429 });
   }
 
-  await installApk(body);
+  await installApk(dev.target, body);
   if (body.clearData === true && target.package) {
-    await adb(['shell', 'pm', 'clear', target.package]).catch(() => {});
+    await adb(dev.target, ['shell', 'pm', 'clear', target.package]).catch(() => {});
   }
   const colorScheme = body.colorScheme === 'light' ? 'light' : 'dark';
   if (body.colorScheme === 'light' || body.colorScheme === 'dark') {
-    await adb(['shell', 'cmd', 'uimode', 'night', colorScheme === 'dark' ? 'yes' : 'no']).catch(() => {});
+    await adb(dev.target, ['shell', 'cmd', 'uimode', 'night', colorScheme === 'dark' ? 'yes' : 'no']).catch(() => {});
   }
 
-  await adb(['logcat', '-c']).catch(() => {});
-  await launchTarget(target);
+  await adb(dev.target, ['logcat', '-c']).catch(() => {});
+  await launchTarget(dev.target, target);
   const settleMs = Math.max(200, Math.min(10_000, Number(body.waitMs ?? 1500)));
   await sleep(settleMs);
 
-  const viewport = await getDisplaySize();
-  const fg = await getForegroundInfo();
+  const [viewport, apiLevel, fg] = await Promise.all([
+    getDisplaySize(dev.target),
+    getApiLevel(dev.target),
+    getForegroundInfo(dev.target),
+  ]);
   const s = {
     id,
+    deviceName: dev.name,
+    adbTarget: dev.target,
+    apiLevel,
     url: target.url,
     package: target.package || fg.package || '',
     activity: target.activity || '',
@@ -626,7 +684,7 @@ async function openSession(body) {
     colorScheme,
     createdAt: Date.now(),
     lastActiveAt: Date.now(),
-    lastTitle: target.package || fg.package || 'Android',
+    lastTitle: target.package || fg.package || `Android (${dev.name})`,
     actionCount: 0,
     lastPointer: null,
     lastFrame: null,
@@ -641,7 +699,7 @@ async function openSession(body) {
 
   const [frame, domHints, recentErrors] = await Promise.all([
     captureFrame(s, { grid: body.grid, gridStep: body.gridStep, format: body.format }),
-    getDomHints().catch(() => []),
+    getDomHints(dev.target).catch(() => []),
     collectLogcatDelta(s),
   ]);
 
@@ -687,30 +745,30 @@ async function readJson(req) {
   }
 }
 
-async function getHealth() {
+async function probeDevice(dev) {
   try {
-    await ensureConnected();
-    const [size, model] = await Promise.all([
-      getDisplaySize(),
-      adb(['shell', 'getprop', 'ro.product.model'], { timeout: 5_000 }).then((v) => v.trim()).catch(() => ''),
+    await ensureConnected(dev.target);
+    const [size, apiLevel, model] = await Promise.all([
+      getDisplaySize(dev.target),
+      getApiLevel(dev.target),
+      adb(dev.target, ['shell', 'getprop', 'ro.product.model'], { timeout: 5_000 }).then((v) => v.trim()).catch(() => ''),
     ]);
-    return {
-      ok: true,
-      driver: 'android',
-      activeSessions: sessions.size,
-      maxSessions: MAX_SESSIONS,
-      device: { target: ADB_TARGET, connected: true, booted: true, width: size.width, height: size.height, model },
-    };
+    return { name: dev.name, target: dev.target, connected: true, booted: true, ...(apiLevel !== undefined && { apiLevel }), width: size.width, height: size.height, model };
   } catch (err) {
-    return {
-      ok: false,
-      driver: 'android',
-      activeSessions: sessions.size,
-      maxSessions: MAX_SESSIONS,
-      error: err instanceof Error ? err.message : String(err),
-      device: { target: ADB_TARGET, connected: false, booted: false },
-    };
+    return { name: dev.name, target: dev.target, connected: false, booted: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+async function getHealth() {
+  const devices = await Promise.all(DEVICES.map(probeDevice));
+  const ok = devices.some((d) => d.connected && d.booted);
+  return {
+    ok,
+    driver: 'android',
+    activeSessions: sessions.size,
+    maxSessions: MAX_SESSIONS,
+    devices,
+  };
 }
 
 function startServer() {
@@ -738,11 +796,16 @@ function startServer() {
       if (!isAuthorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
 
       if (method === 'POST' && url.pathname === '/apps/install') {
-        await ensureConnected();
         const body = await readJson(req);
-        const installed = await installApk(body);
-        if (!installed) return sendJson(res, 400, { error: 'provide apkUrl or apkPath' });
-        return sendJson(res, 200, { ok: true });
+        const targets = body.device && body.device !== 'all' ? [resolveDevice(body.device)] : DEVICES;
+        const installedOn = [];
+        for (const dev of targets) {
+          await ensureConnected(dev.target);
+          const ok = await installApk(dev.target, body);
+          if (!ok) return sendJson(res, 400, { error: 'provide apkUrl or apkPath' });
+          installedOn.push(dev.name);
+        }
+        return sendJson(res, 200, { ok: true, devices: installedOn });
       }
       if (method === 'GET' && url.pathname === '/sessions') {
         return sendJson(res, 200, { sessions: [...sessions.values()].map(summarizeSession), maxSessions: MAX_SESSIONS });
@@ -775,7 +838,7 @@ function startServer() {
       }
       if (method === 'GET' && sub === '/dom-hint') {
         s.lastActiveAt = Date.now();
-        return sendJson(res, 200, { session: summarizeSession(s), elements: await getDomHints() });
+        return sendJson(res, 200, { session: summarizeSession(s), elements: await getDomHints(s.adbTarget) });
       }
       if (method === 'GET' && sub === '/screenshot') {
         const live = url.searchParams.get('fresh') !== 'false';
@@ -818,7 +881,8 @@ function startServer() {
   });
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`computer-use-android listening on :${PORT} (adb=${ADB_TARGET}, maxSessions=${MAX_SESSIONS})`);
+    const desc = DEVICES.map((d) => `${d.name}=${d.target}`).join(', ');
+    console.log(`computer-use-android listening on :${PORT} (devices=[${desc}], maxSessions=${MAX_SESSIONS})`);
   });
 
   const shutdown = async () => {

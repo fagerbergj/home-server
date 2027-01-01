@@ -42,24 +42,57 @@ services:
       retries: 10
       start_period: 20s
 
-  android-emulator:
-    image: budtmo/docker-android:emulator_14.0
-    container_name: computer-use-android-emulator
+  android-emulator-target:
+    image: budtmo/docker-android:base
+    container_name: computer-use-android-target
     restart: unless-stopped
     devices:
       - /dev/kvm:/dev/kvm
+    entrypoint: ["/bin/bash", "/app/start-emulator.sh"]
     environment:
-      EMULATOR_DEVICE: "Samsung Galaxy S10"
-      WEB_VNC: "false"
-      EMULATOR_ADDITIONAL_ARGS: "-cores 4 -memory 4096 -no-audio -gpu swiftshader_indirect"
+      API_LEVEL: "36"
+      EMULATOR_DEVICE: "pixel_6"
+      EMULATOR_CORES: "4"
+      EMULATOR_RAM_MB: "4096"
+      ADB_FORWARD_PORT: "5556"
+    volumes:
+      - ./start-emulator.sh:/app/start-emulator.sh:ro
+      - android-sdk-cache:/sdk-cache
+      - android-adb-keys:/root/.android
     networks:
       - default
     healthcheck:
-      test: ["CMD-SHELL", "adb shell getprop sys.boot_completed 2>/dev/null | grep -q '^1$'"]
+      test: ["CMD-SHELL", "adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | grep -q '^1$'"]
       interval: 15s
       timeout: 10s
-      retries: 20
-      start_period: 90s
+      retries: 30
+      start_period: 180s
+
+  android-emulator-min:
+    image: budtmo/docker-android:base
+    container_name: computer-use-android-min
+    restart: unless-stopped
+    devices:
+      - /dev/kvm:/dev/kvm
+    entrypoint: ["/bin/bash", "/app/start-emulator.sh"]
+    environment:
+      API_LEVEL: "24"
+      EMULATOR_DEVICE: "pixel_6"
+      EMULATOR_CORES: "2"
+      EMULATOR_RAM_MB: "2048"
+      ADB_FORWARD_PORT: "5556"
+    volumes:
+      - ./start-emulator.sh:/app/start-emulator.sh:ro
+      - android-sdk-cache:/sdk-cache
+      - android-adb-keys:/root/.android
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD-SHELL", "adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | grep -q '^1$'"]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+      start_period: 180s
 
   computer-use-android:
     image: node:22-bookworm-slim
@@ -84,16 +117,18 @@ services:
     environment:
       PORT: "3011"
       COMPUTER_USE_API_TOKEN: ${COMPUTER_USE_API_TOKEN:?set COMPUTER_USE_API_TOKEN in computer-use/.env}
-      ADB_TARGET: "android-emulator:5555"
+      ADB_TARGETS: "target=android-emulator-target:5556,min=android-emulator-min:5556"
       APK_DIR: "/apks"
-      MAX_SESSIONS: "1"
+      MAX_SESSIONS: "2"
       IDLE_TIMEOUT_MS: "900000"
     volumes:
       - ./android-server.mjs:/app/android-server.mjs:ro
       - computer-use-android-deps:/deps
       - computer-use-apks:/apks
+      - android-adb-keys:/root/.android
     depends_on:
-      - android-emulator
+      - android-emulator-target
+      - android-emulator-min
     networks:
       - default
       - quack_default
@@ -108,6 +143,8 @@ volumes:
   computer-use-deps:
   computer-use-android-deps:
   computer-use-apks:
+  android-sdk-cache:
+  android-adb-keys:
 
 networks:
   games_default:

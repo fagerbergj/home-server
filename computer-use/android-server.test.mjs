@@ -7,11 +7,23 @@ import {
   buildGridOverlaySvg,
   escapeAdbText,
   mapKeyToAndroidKeycode,
+  parseAdbTargets,
   parseAndroidTarget,
   parseLogcatLines,
   parseUiAutomatorXml,
   resolveSafeApkPath,
 } from './android-server.mjs';
+
+test('parseAdbTargets parses named multi-device ADB_TARGETS and falls back to single ADB_TARGET', () => {
+  assert.deepEqual(
+    parseAdbTargets('target=android-emulator-target:5556,min=android-emulator-min:5556'),
+    [
+      { name: 'target', target: 'android-emulator-target:5556' },
+      { name: 'min', target: 'android-emulator-min:5556' },
+    ],
+  );
+  assert.deepEqual(parseAdbTargets('', 'emu:5555'), [{ name: 'default', target: 'emu:5555' }]);
+});
 
 test('escapeAdbText encodes spaces and shell metacharacters safely', () => {
   assert.equal(escapeAdbText('hello world'), 'hello%sworld');
