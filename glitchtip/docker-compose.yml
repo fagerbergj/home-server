@@ -20,7 +20,7 @@ services:
       VALKEY_URL: redis://glitchtip-valkey:6379/0
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in glitchtip/.env}
       GLITCHTIP_DOMAIN: ${GLITCHTIP_DOMAIN:-http://jason-server:3009}
-      ALLOWED_HOSTS: 100.64.0.6,jason-server,jason-server.hs.internal,glitchtip,localhost,127.0.0.1
+      ALLOWED_HOSTS: 100.64.0.6,jason-server,jason-server.hs.internal,glitchtip,api.jasonfagerberg.duckdns.org,localhost,127.0.0.1
       CSRF_TRUSTED_ORIGINS: http://100.64.0.6:3009,http://jason-server:3009,http://jason-server.hs.internal:3009
       EMAIL_URL: consolemail://
       ENABLE_USER_REGISTRATION: "false"
@@ -33,6 +33,22 @@ services:
       TZ: America/Chicago
     volumes:
       - glitchtip-uploads:/code/uploads
+    networks:
+      - default
+      - api_gateway
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=api_gateway"
+      - "traefik.http.services.glitchtip-ingest.loadbalancer.server.port=8000"
+      # Public INGEST-ONLY route for off-tailnet clients (e.g. Android NightsOut, CLI):
+      # strictly POST /api/<projectId>/{envelope,store}/ — UI, /api/0/, and auth stay tailnet-only.
+      - "traefik.http.routers.glitchtip-ingest.rule=Host(`api.jasonfagerberg.duckdns.org`) && PathRegexp(`^/api/[0-9]+/(envelope|store)/?$$`) && Method(`POST`)"
+      - "traefik.http.routers.glitchtip-ingest.entrypoints=api"
+      - "traefik.http.routers.glitchtip-ingest.service=glitchtip-ingest"
+      - "traefik.http.routers.glitchtip-ingest.middlewares=glitchtip-ingest-ratelimit,glitchtip-ingest-maxbody"
+      - "traefik.http.middlewares.glitchtip-ingest-ratelimit.ratelimit.average=10"
+      - "traefik.http.middlewares.glitchtip-ingest-ratelimit.ratelimit.burst=30"
+      - "traefik.http.middlewares.glitchtip-ingest-maxbody.buffering.maxrequestbodybytes=524288"
     healthcheck:
       test: ["CMD", "python", "/code/healthcheck.py"]
       interval: 15s
@@ -75,3 +91,7 @@ services:
 
 volumes:
   glitchtip-uploads:
+
+networks:
+  api_gateway:
+    external: true

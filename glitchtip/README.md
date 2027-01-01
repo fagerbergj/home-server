@@ -4,7 +4,9 @@ Self-hosted [GlitchTip](https://glitchtip.com) v7 — lightweight, Sentry SDK an
 
 ## Access
 
-Tailnet-only, matching Langfuse and Grafana: `http://jason-server:3009` (`http://100.64.0.6:3009`).
+Tailnet-only UI & `/api/0/` management API, matching Langfuse and Grafana: `http://jason-server:3009` (`http://100.64.0.6:3009`).
+
+For off-tailnet client apps (e.g. Android `NightsOut` or CLI tools), Traefik exposes a strictly **ingest-only** public HTTPS route on `https://api.jasonfagerberg.duckdns.org` matching only `POST /api/<projectId>/(envelope|store)/` (rate-limited, 512 KiB max body, key-authenticated by GlitchTip). The UI, `/api/0/`, and auth routes are never exposed publicly.
 
 Open user registration is disabled (`ENABLE_USER_REGISTRATION=false`). Create or reset admin accounts via Django management commands:
 
