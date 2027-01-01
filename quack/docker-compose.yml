@@ -173,6 +173,13 @@ services:
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY}
       CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-}
+      # Self-hosted GlitchTip error reporting (backend + web via /sentry/tunnel) and Sentry extension.
+      QUACK_SENTRY_DSN: ${QUACK_SENTRY_DSN:-}
+      QUACK_SENTRY_WEB_DSN: ${QUACK_SENTRY_WEB_DSN:-}
+      QUACK_SENTRY_ENVIRONMENT: ${QUACK_SENTRY_ENVIRONMENT:-production}
+      SENTRY_URL: ${SENTRY_URL:-http://glitchtip:8000}
+      SENTRY_API_TOKEN: ${SENTRY_API_TOKEN:-}
+      SENTRY_WEBHOOK_SECRET: ${SENTRY_WEBHOOK_SECRET:-}
       <<: *session-containers
       # Sessions reach the distributor's session listener (PORT+1) and the egress proxy by IP: under runsc they have no DNS.
       QUACK_SESSION_DRIVER: docker
@@ -194,6 +201,7 @@ services:
       default: {}
       llm_default: {}
       api_gateway: {}
+      glitchtip_default: {}
       quack-docker: {}
       quack-sessions:
         ipv4_address: 10.213.0.2
@@ -293,6 +301,8 @@ networks:
   api_gateway:
     external: true
   llm_default:
+    external: true
+  glitchtip_default:
     external: true
   # Sessions: no route out and no bridge address on the host; the distributor refuses any other kind of network.
   # Traefik must never join it. Subnets stay clear of Docker's default pools and adblock's 172.30.0.0/16.
