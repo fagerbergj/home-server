@@ -26,8 +26,8 @@ mkdir -p "$SDK_CACHE" "$ADB_DIR"
   need_pkgs=()
   [ -x "$SDK_CACHE/emulator/emulator" ] || need_pkgs+=("emulator")
   [ -x "$SDK_CACHE/platform-tools/adb" ] || need_pkgs+=("platform-tools")
-  [ -d "$SDK_CACHE/platforms/android-${API_LEVEL}" ] || need_pkgs+=("platforms;android-${API_LEVEL}")
-  [ -d "$SDK_CACHE/system-images/android-${API_LEVEL}/google_apis/x86_64" ] || need_pkgs+=("$SYS_IMG")
+  [ -f "$SDK_CACHE/platforms/android-${API_LEVEL}/source.properties" ] || need_pkgs+=("platforms;android-${API_LEVEL}")
+  [ -f "$SDK_CACHE/system-images/android-${API_LEVEL}/google_apis/x86_64/source.properties" ] || need_pkgs+=("$SYS_IMG")
 
   if [ "${#need_pkgs[@]}" -gt 0 ]; then
     echo "Installing Android SDK packages into ${SDK_CACHE}: ${need_pkgs[*]}"
@@ -38,6 +38,7 @@ mkdir -p "$SDK_CACHE" "$ADB_DIR"
 export ANDROID_SDK_ROOT="$SDK_CACHE"
 export ANDROID_HOME="$SDK_CACHE"
 export ANDROID_AVD_HOME="/tmp/avd"
+export AVDMANAGER_OPTS="-Dcom.android.sdkmanager.toolsdir=${SDK_CACHE}/cmdline-tools/tools"
 export PATH="$SDK_CACHE/emulator:$SDK_CACHE/platform-tools:$PATH"
 mkdir -p "$ANDROID_AVD_HOME"
 
