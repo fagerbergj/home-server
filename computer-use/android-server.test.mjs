@@ -12,6 +12,7 @@ import {
   parseLogcatLines,
   parseUiAutomatorXml,
   resolveSafeApkPath,
+  splitAdbTextChunks,
 } from './android-server.mjs';
 
 test('parseAdbTargets parses named multi-device ADB_TARGETS and falls back to single ADB_TARGET', () => {
@@ -25,10 +26,12 @@ test('parseAdbTargets parses named multi-device ADB_TARGETS and falls back to si
   assert.deepEqual(parseAdbTargets('', 'emu:5555'), [{ name: 'default', target: 'emu:5555' }]);
 });
 
-test('escapeAdbText encodes spaces and shell metacharacters safely', () => {
+test('escapeAdbText and splitAdbTextChunks encode spaces, shell metacharacters, and literal %s safely', () => {
   assert.equal(escapeAdbText('hello world'), 'hello%sworld');
   assert.equal(escapeAdbText('a;rm -rf /'), 'a\\;rm%s-rf%s/');
   assert.equal(escapeAdbText('$HOME "test"'), '\\$HOME%s\\"test\\"');
+  assert.deepEqual(splitAdbTextChunks('100% sure %s'), ['100%', '%ssure%s%', 's']);
+  assert.deepEqual(splitAdbTextChunks('plain text'), ['plain%stext']);
 });
 
 test('mapKeyToAndroidKeycode maps navigation, typing, and raw KEYCODE_* keys', () => {
@@ -120,6 +123,13 @@ test('parseLogcatLines separates FATAL EXCEPTION crashes from error log lines', 
   assert.match(parsed.pageErrors[0].stack, /IllegalStateException/);
   assert.equal(parsed.consoleErrors.length, 1);
   assert.match(parsed.consoleErrors[0].text, /db failed/);
+});
+
+test('parseLogcatLines does not truncate past 200 error entries so logcat deltas never stall', () => {
+  const lines = Array.from({ length: 251 }, (_, i) => `01-01 20:00:00.${String(i).padStart(3, '0')} E/App( 1): err-${i}`);
+  const parsed = parseLogcatLines(lines.join('\n'), '');
+  assert.equal(parsed.consoleErrors.length, 251);
+  assert.match(parsed.consoleErrors[250].text, /err-250/);
 });
 
 test('buildGridOverlaySvg renders coordinate grid lines and pointer crosshair', () => {

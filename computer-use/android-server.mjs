@@ -105,6 +105,15 @@ export function escapeAdbText(text) {
   return out;
 }
 
+/**
+ * Splits a single-line string into escaped `input text` chunks so literal `%s`
+ * or `% ` sequences are never merged into Android's `%s` -> space decoder.
+ */
+export function splitAdbTextChunks(text) {
+  if (!text) return [];
+  return text.split(/(?<=%)(?=[s ])/).filter(Boolean).map(escapeAdbText);
+}
+
 /** Maps a friendly key name or raw KEYCODE_* constant to an Android keyevent code. */
 export function mapKeyToAndroidKeycode(rawKey) {
   const trimmed = String(rawKey || '').trim();
@@ -282,7 +291,7 @@ export function parseLogcatLines(rawText, packageFilter) {
     }
   }
   flushCrash();
-  return { consoleErrors: consoleErrors.slice(-MAX_RING), pageErrors: pageErrors.slice(-50) };
+  return { consoleErrors, pageErrors };
 }
 
 /** Builds an SVG coordinate grid + optional pointer crosshair overlay for sharp compositing. */
@@ -388,10 +397,27 @@ async function installApkFromUrl(target, apkUrl) {
   }
   const res = await fetch(apkUrl, { signal: AbortSignal.timeout(60_000) });
   if (!res.ok) throw Object.assign(new Error(`failed to download APK (HTTP ${res.status})`), { status: 502 });
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length === 0 || buf.length > MAX_APK_BYTES) {
-    throw Object.assign(new Error('downloaded APK is empty or exceeds 200 MB limit'), { status: 400 });
+  const declaredLength = Number(res.headers.get('content-length') || 0);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_APK_BYTES) {
+    await res.body?.cancel().catch(() => {});
+    throw Object.assign(new Error('downloaded APK exceeds 200 MB limit'), { status: 400 });
   }
+  const chunks = [];
+  let totalBytes = 0;
+  if (res.body) {
+    for await (const chunk of res.body) {
+      totalBytes += chunk.byteLength;
+      if (totalBytes > MAX_APK_BYTES) {
+        await res.body.cancel().catch(() => {});
+        throw Object.assign(new Error('downloaded APK exceeds 200 MB limit'), { status: 400 });
+      }
+      chunks.push(Buffer.from(chunk));
+    }
+  }
+  if (totalBytes === 0) {
+    throw Object.assign(new Error('downloaded APK is empty'), { status: 400 });
+  }
+  const buf = Buffer.concat(chunks, totalBytes);
   const dir = await mkdtemp(join(tmpdir(), 'quack-apk-'));
   const file = join(dir, 'app.apk');
   try {
@@ -417,10 +443,11 @@ async function installApk(target, opts) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessions = new Map();
+const openingDevices = new Set();
 
-function pushRing(arr, item) {
+function pushRing(arr, item, limit = MAX_RING) {
   arr.push(item);
-  if (arr.length > MAX_RING) arr.splice(0, arr.length - MAX_RING);
+  if (arr.length > limit) arr.splice(0, arr.length - limit);
 }
 
 function clampCoord(val, max) {
@@ -486,15 +513,17 @@ async function getDomHints(target) {
 }
 
 async function collectLogcatDelta(s) {
-  const raw = await adb(s.adbTarget, ['logcat', '-d', '-v', 'time', '*:E'], { timeout: 10_000 }).catch(() => '');
+  let raw;
+  try {
+    raw = await adb(s.adbTarget, ['logcat', '-d', '-v', 'time', '*:E'], { timeout: 10_000 });
+  } catch {
+    return { consoleErrors: [], pageErrors: [], networkErrors: [] };
+  }
+  await adb(s.adbTarget, ['logcat', '-c'], { timeout: 5_000 }).catch(() => {});
   const parsed = parseLogcatLines(raw, s.package);
-  const newConsole = parsed.consoleErrors.slice(s.seenConsoleCount);
-  const newPage = parsed.pageErrors.slice(s.seenPageCount);
-  s.seenConsoleCount = parsed.consoleErrors.length;
-  s.seenPageCount = parsed.pageErrors.length;
-  for (const c of newConsole) pushRing(s.console, c);
-  for (const p of newPage) pushRing(s.pageErrors, p);
-  return { consoleErrors: newConsole, pageErrors: newPage, networkErrors: [] };
+  for (const c of parsed.consoleErrors) pushRing(s.console, c);
+  for (const p of parsed.pageErrors) pushRing(s.pageErrors, p, 50);
+  return { consoleErrors: parsed.consoleErrors, pageErrors: parsed.pageErrors, networkErrors: [] };
 }
 
 async function launchTarget(adbTarget, target) {
@@ -583,7 +612,9 @@ async function runSingleAction(s, act) {
       const raw = String(act.text ?? '');
       const parts = raw.split('\n');
       for (let i = 0; i < parts.length; i++) {
-        if (parts[i]) await adb(t, ['shell', 'input', 'text', escapeAdbText(parts[i])]);
+        for (const chunk of splitAdbTextChunks(parts[i])) {
+          await adb(t, ['shell', 'input', 'text', chunk]);
+        }
         if (i < parts.length - 1) await adb(t, ['shell', 'input', 'keyevent', 'KEYCODE_ENTER']);
       }
       break;
@@ -639,76 +670,91 @@ async function closeSession(id) {
 
 async function openSession(body) {
   const dev = resolveDevice(body.device);
-  await ensureConnected(dev.target);
   const target = parseAndroidTarget(body);
   const id = typeof body.id === 'string' && SAFE_ID_RE.test(body.id) ? body.id : `android-${dev.name}-${randomUUID().slice(0, 6)}`;
+  const replacingSameId = sessions.has(id);
 
-  if (sessions.has(id)) await closeSession(id);
+  if (openingDevices.has(dev.name)) {
+    throw Object.assign(new Error(`Android device "${dev.name}" is already opening another session`), { status: 409 });
+  }
   for (const existing of sessions.values()) {
-    if (existing.deviceName === dev.name) {
+    if (existing.deviceName === dev.name && existing.id !== id) {
       throw Object.assign(new Error(`Android device "${dev.name}" is already in use by session "${existing.id}"; close it first or use another device`), { status: 409 });
     }
   }
-  if (sessions.size >= MAX_SESSIONS) {
+  const projectedSessions = sessions.size + openingDevices.size - (replacingSameId ? 1 : 0);
+  if (projectedSessions >= MAX_SESSIONS) {
     throw Object.assign(new Error(`maximum concurrent Android sessions (${MAX_SESSIONS}) reached; close one first`), { status: 429 });
   }
 
-  await installApk(dev.target, body);
-  if (body.clearData === true && target.package) {
-    await adb(dev.target, ['shell', 'pm', 'clear', target.package]).catch(() => {});
+  // Reserve the device synchronously before any await so concurrent opens cannot race.
+  openingDevices.add(dev.name);
+  try {
+    await ensureConnected(dev.target);
+    if (sessions.has(id)) await closeSession(id);
+
+    await installApk(dev.target, body);
+    if (body.clearData === true && target.package) {
+      await adb(dev.target, ['shell', 'pm', 'clear', target.package]).catch(() => {});
+    }
+    const colorScheme = body.colorScheme === 'light' ? 'light' : 'dark';
+    if (body.colorScheme === 'light' || body.colorScheme === 'dark') {
+      await adb(dev.target, ['shell', 'cmd', 'uimode', 'night', colorScheme === 'dark' ? 'yes' : 'no']).catch(() => {});
+    }
+
+    await adb(dev.target, ['logcat', '-c']).catch(() => {});
+    await launchTarget(dev.target, target);
+    const settleMs = Math.max(200, Math.min(10_000, Number(body.waitMs ?? 1500)));
+    await sleep(settleMs);
+
+    const [viewport, apiLevel, fg] = await Promise.all([
+      getDisplaySize(dev.target),
+      getApiLevel(dev.target),
+      getForegroundInfo(dev.target),
+    ]);
+    const s = {
+      id,
+      deviceName: dev.name,
+      adbTarget: dev.target,
+      apiLevel,
+      url: target.url,
+      package: target.package || fg.package || '',
+      activity: target.activity || '',
+      viewport,
+      colorScheme,
+      createdAt: Date.now(),
+      lastActiveAt: Date.now(),
+      lastTitle: target.package || fg.package || `Android (${dev.name})`,
+      actionCount: 0,
+      lastPointer: null,
+      lastFrame: null,
+      console: [],
+      pageErrors: [],
+      networkErrors: [],
+      actions: [],
+    };
+    sessions.set(id, s);
+
+    try {
+      const [frame, domHints, recentErrors] = await Promise.all([
+        captureFrame(s, { grid: body.grid, gridStep: body.gridStep, format: body.format }),
+        getDomHints(dev.target).catch(() => []),
+        collectLogcatDelta(s),
+      ]);
+
+      return {
+        session: summarizeSession(s),
+        screenshot: { mimeType: frame.mimeType, base64: frame.data.toString('base64') },
+        domHints,
+        recentErrors,
+      };
+    } catch (err) {
+      await closeSession(id).catch(() => {});
+      throw err;
+    }
+  } finally {
+    openingDevices.delete(dev.name);
   }
-  const colorScheme = body.colorScheme === 'light' ? 'light' : 'dark';
-  if (body.colorScheme === 'light' || body.colorScheme === 'dark') {
-    await adb(dev.target, ['shell', 'cmd', 'uimode', 'night', colorScheme === 'dark' ? 'yes' : 'no']).catch(() => {});
-  }
-
-  await adb(dev.target, ['logcat', '-c']).catch(() => {});
-  await launchTarget(dev.target, target);
-  const settleMs = Math.max(200, Math.min(10_000, Number(body.waitMs ?? 1500)));
-  await sleep(settleMs);
-
-  const [viewport, apiLevel, fg] = await Promise.all([
-    getDisplaySize(dev.target),
-    getApiLevel(dev.target),
-    getForegroundInfo(dev.target),
-  ]);
-  const s = {
-    id,
-    deviceName: dev.name,
-    adbTarget: dev.target,
-    apiLevel,
-    url: target.url,
-    package: target.package || fg.package || '',
-    activity: target.activity || '',
-    viewport,
-    colorScheme,
-    createdAt: Date.now(),
-    lastActiveAt: Date.now(),
-    lastTitle: target.package || fg.package || `Android (${dev.name})`,
-    actionCount: 0,
-    lastPointer: null,
-    lastFrame: null,
-    console: [],
-    pageErrors: [],
-    networkErrors: [],
-    actions: [],
-    seenConsoleCount: 0,
-    seenPageCount: 0,
-  };
-  sessions.set(id, s);
-
-  const [frame, domHints, recentErrors] = await Promise.all([
-    captureFrame(s, { grid: body.grid, gridStep: body.gridStep, format: body.format }),
-    getDomHints(dev.target).catch(() => []),
-    collectLogcatDelta(s),
-  ]);
-
-  return {
-    session: summarizeSession(s),
-    screenshot: { mimeType: frame.mimeType, base64: frame.data.toString('base64') },
-    domHints,
-    recentErrors,
-  };
 }
 
 function safeTokenEqual(presented) {
