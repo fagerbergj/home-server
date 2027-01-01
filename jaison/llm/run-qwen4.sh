@@ -52,8 +52,8 @@ PID0=$!
 launch_one "$C1" "$DP_PORT1" "${SCRIPT_DIR}/qwen4/radiance-1.yaml" >/tmp/qwen4-1.out 2>&1 &
 PID1=$!
 
-# Start the prefix-sticky load-balancing proxy in foreground; llama-swap polls :${PORT}/health
-# which returns 200 only once both replicas are healthy.
+# Start the prefix-sticky load-balancing proxy alongside both replicas and wait on all three;
+# llama-swap polls :${PORT}/health which returns 200 only once both replicas are healthy.
 PROXY_HOST=127.0.0.1 PROXY_PORT="$PORT" PROXY_BACKENDS="127.0.0.1:${DP_PORT0},127.0.0.1:${DP_PORT1}" \
   python3 "$SCRIPT_DIR/qwen4-dp-proxy.py" &
 PPID_PROXY=$!
