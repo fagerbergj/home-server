@@ -1,24 +1,23 @@
-# Computer Use Runner
+# Computer Use Runners
 
-Stateful Playwright/Chromium sidecar for Quack's Computer Use extension (starting with browser game playtesting against `games_default`).
+Stateful Playwright/Chromium and Android (KVM Emulator + ADB) sidecars for Quack's Computer Use extension.
 
 ## Access
 
-Tailnet-only on `http://100.64.0.6:3010` (and `http://computer-use:3010` inside `quack_default`), bearer-token authenticated via `COMPUTER_USE_API_TOKEN`.
+Tailnet-only, bearer-token authenticated via `COMPUTER_USE_API_TOKEN`:
+
+- **Browser (Playwright)**: `http://100.64.0.6:3010` (`http://computer-use:3010` inside `quack_default`)
+- **Android (ADB)**: `http://100.64.0.6:3011` (`http://computer-use-android:3011` inside `quack_default`)
 
 ## Capabilities
 
-- Up to 4 concurrent isolated browser sessions (supports multiplayer games like 2-player Blackjack)
-- Desktop (`1280x800`) and mobile touch (`390x844`) viewports
-- Pixel-coordinate actions (`click`, `double_click`, `right_click`, `move`, `pointer_down`, `pointer_up`, `drag`, `hold`, `scroll`, `type`, `press`, `key_hold`, `wait`, `navigate`, `reload`)
-- Optional translucent pixel coordinate grid overlay on screenshots
-- Automatic capture of console logs, `pageerror`, and HTTP/network failures
-- 15-minute idle session reaper and `1 GiB` `/dev/shm` allocation for canvas/WebGL stability
+- **Browser**: up to 4 concurrent isolated Chromium sessions (`desktop` 1280×800 and `mobile` 390×844 touch), console/page/network error capture, DOM/`<canvas>` bounding boxes, optional coordinate grid overlay.
+- **Android**: KVM-accelerated Android 14 (API 34) emulator (`budtmo/docker-android:emulator_14.0`) controlled via ADB (`screencap`, `input tap/swipe/text/keyevent`, `uiautomator dump`, `logcat` error/crash capture), optional `sharp` JPEG encoding & grid overlay, and APK installation via `apkUrl` or local `.apk` files mounted in `/apks` (`computer-use-apks` volume).
 
 ## Updating
 
-Managed by Komodo (`run_build: true`); rebuild via Komodo or:
+Managed by Komodo (`files_on_host: false`, no custom Docker build required); redeploy via Komodo or:
 
 ```bash
-docker compose build --pull && docker compose up -d
+docker compose pull && docker compose up -d
 ```

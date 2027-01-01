@@ -1,9 +1,9 @@
-# Stateful Playwright Computer Use runner for Quack game playtesting and visual automation.
-# Tailnet-only (100.64.0.6:3010), bearer-token authenticated, joins games_default and
-# quack_default so quack-v1 reaches http://computer-use:3010 and Chromium reaches
-# http://games:3000 directly over Docker DNS.
-# Uses the official Microsoft Playwright image directly (no custom build step needed, so
-# Komodo deploys cleanly with files_on_host: false) and caches playwright-core in a volume.
+# Stateful Playwright & Android (ADB) Computer Use runners for Quack playtesting and visual automation.
+# Tailnet-only (100.64.0.6:3010 browser, 100.64.0.6:3011 android), bearer-token authenticated,
+# joins games_default and quack_default so quack-v1 reaches http://computer-use:3010 and
+# http://computer-use-android:3011 directly over Docker DNS.
+# Uses prebuilt official/upstream images directly (no custom build step needed, so Komodo
+# deploys cleanly with files_on_host: false) and caches Node deps in named volumes.
 services:
   computer-use:
     image: mcr.microsoft.com/playwright:v1.66.1-noble
@@ -42,8 +42,72 @@ services:
       retries: 10
       start_period: 20s
 
+  android-emulator:
+    image: budtmo/docker-android:emulator_14.0
+    container_name: computer-use-android-emulator
+    restart: unless-stopped
+    devices:
+      - /dev/kvm:/dev/kvm
+    environment:
+      EMULATOR_DEVICE: "Samsung Galaxy S10"
+      WEB_VNC: "false"
+      EMULATOR_ADDITIONAL_ARGS: "-cores 4 -memory 4096 -no-audio -gpu swiftshader_indirect"
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD-SHELL", "adb shell getprop sys.boot_completed 2>/dev/null | grep -q '^1$'"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+
+  computer-use-android:
+    image: node:22-bookworm-slim
+    container_name: computer-use-android
+    init: true
+    restart: unless-stopped
+    working_dir: /app
+    command:
+      - sh
+      - -c
+      - |
+        if ! command -v adb >/dev/null 2>&1; then
+          apt-get update && apt-get install -y --no-install-recommends android-tools-adb && rm -rf /var/lib/apt/lists/*
+        fi
+        if [ ! -d /deps/node_modules/sharp ]; then
+          mkdir -p /deps && npm install --prefix /deps --omit=dev --no-audit --no-fund sharp@0.34.3
+        fi
+        ln -sfn /deps/node_modules /app/node_modules
+        exec node /app/android-server.mjs
+    ports:
+      - "100.64.0.6:3011:3011"
+    environment:
+      PORT: "3011"
+      COMPUTER_USE_API_TOKEN: ${COMPUTER_USE_API_TOKEN:?set COMPUTER_USE_API_TOKEN in computer-use/.env}
+      ADB_TARGET: "android-emulator:5555"
+      APK_DIR: "/apks"
+      MAX_SESSIONS: "1"
+      IDLE_TIMEOUT_MS: "900000"
+    volumes:
+      - ./android-server.mjs:/app/android-server.mjs:ro
+      - computer-use-android-deps:/deps
+      - computer-use-apks:/apks
+    depends_on:
+      - android-emulator
+    networks:
+      - default
+      - quack_default
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3011/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
 volumes:
   computer-use-deps:
+  computer-use-android-deps:
+  computer-use-apks:
 
 networks:
   games_default:
